@@ -1,0 +1,247 @@
+using System.Runtime.InteropServices;
+using Microsoft.Graph.Communications.Calls;
+using Microsoft.Graph.Communications.Calls.Media;
+using Microsoft.Graph.Communications.Common;
+using Microsoft.Graph.Communications.Common.Telemetry;
+using Microsoft.Skype.Bots.Media;
+using TeamsVoiceBot.Media;
+using TeamsVoiceBot.Util;
+
+namespace TeamsVoiceBot.Bot;
+
+/// <summary>
+/// Flux média d'un appel : reçoit l'audio du socket média Teams et, selon le mode, le renvoie
+/// tel quel (Echo) ou le traite via Azure Speech + conversation (SpeechEcho / Assistant).
+/// </summary>
+public sealed class BotMediaStream : ObjectRootDisposable
+{
+    private readonly AppSettings _settings;
+    private readonly ILogger _logger;
+    private readonly IAudioSocket _audioSocket;
+    private readonly AudioVideoFramePlayer? _player;
+    private readonly SpeechService? _speechService;
+    private readonly SemaphoreSlim _enqueueLock = new(1, 1);
+    private int _shutdown;
+    private int _greetingSent;
+
+    /// <summary>Participants actuellement dans l'appel.</summary>
+    public List<IParticipant> Participants { get; } = new();
+
+    public BotMediaStream(
+        ILocalMediaSession mediaSession,
+        AppSettings settings,
+        IGraphLogger graphLogger,
+        ILogger logger,
+        ConversationServiceFactory conversationFactory)
+        : base(graphLogger)
+    {
+        ArgumentNullException.ThrowIfNull(mediaSession);
+        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(conversationFactory);
+
+        _settings = settings;
+        _logger = logger;
+        _audioSocket = mediaSession.AudioSocket
+            ?? throw new InvalidOperationException("La session média ne contient pas de socket audio.");
+
+        try
+        {
+            // Lecteur audio : envoie vers Teams des trames de 20 ms (PCM 16 kHz).
+            _player = new AudioVideoFramePlayer(
+                (AudioSocket)_audioSocket,
+                null,
+                new AudioVideoFramePlayerSettings(new AudioSettings(20), new VideoSettings(), 1000));
+            _logger.LogInformation("Lecteur audio créé pour l'appel.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Impossible de créer le lecteur audio : le bot ne pourra pas émettre de son.");
+            _player = null;
+        }
+
+        if (_settings.Mode != BotMode.Echo)
+        {
+            _speechService = new SpeechService(_settings, conversationFactory.Create(), logger, OnSpeechAudioReady);
+        }
+
+        _audioSocket.AudioSendStatusChanged += OnAudioSendStatusChanged;
+        _audioSocket.AudioMediaReceived += OnAudioMediaReceived;
+
+        // La reconnaissance vocale démarre dès la création du flux : les tampons reçus sont mis en file.
+        _speechService?.Start();
+    }
+
+    /// <summary>Arrête le flux média (idempotent).</summary>
+    public async Task ShutdownAsync()
+    {
+        if (Interlocked.Exchange(ref _shutdown, 1) == 1)
+        {
+            return;
+        }
+
+        _logger.LogInformation("Arrêt du flux média de l'appel.");
+
+        _audioSocket.AudioSendStatusChanged -= OnAudioSendStatusChanged;
+        _audioSocket.AudioMediaReceived -= OnAudioMediaReceived;
+
+        if (_speechService != null)
+        {
+            try
+            {
+                await _speechService.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Erreur lors de l'arrêt du service vocal.");
+            }
+        }
+
+        if (_player != null)
+        {
+            await _enqueueLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                await _player.ShutdownAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Erreur lors de l'arrêt du lecteur audio.");
+            }
+            finally
+            {
+                _enqueueLock.Release();
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _ = ShutdownAsync().ForgetAndLogExceptionAsync(GraphLogger, "Arrêt du flux média");
+        }
+
+        base.Dispose(disposing);
+    }
+
+    private void OnAudioSendStatusChanged(object? sender, AudioSendStatusChangedEventArgs e)
+    {
+        _logger.LogTrace("Statut d'envoi audio : {Status}", e.MediaSendStatus);
+        if (e.MediaSendStatus != MediaSendStatus.Active)
+        {
+            return;
+        }
+
+        if (Interlocked.Exchange(ref _greetingSent, 1) == 0)
+        {
+            SendGreeting();
+        }
+    }
+
+    private void SendGreeting()
+    {
+        if (_speechService == null || string.IsNullOrWhiteSpace(_settings.GreetingText))
+        {
+            return;
+        }
+
+        _logger.LogInformation("Envoi du message d'accueil.");
+        _ = _speechService.SpeakAsync(_settings.GreetingText!).ForgetAndLogExceptionAsync(GraphLogger, "Envoi du message d'accueil");
+    }
+
+    private void OnAudioMediaReceived(object? sender, AudioMediaReceivedEventArgs e)
+    {
+        try
+        {
+            var buffer = e.Buffer;
+            if (buffer == null)
+            {
+                return;
+            }
+
+            var length = (int)buffer.Length;
+            if (length <= 0)
+            {
+                return;
+            }
+
+            if (_speechService != null)
+            {
+                // SpeechService copie immédiatement les octets avant le Dispose du tampon.
+                _speechService.PushAudio(buffer);
+            }
+            else
+            {
+                // Mode Echo : on renvoie l'audio reçu tel quel dans l'appel.
+                var bytes = new byte[length];
+                Marshal.Copy(buffer.Data, bytes, 0, length);
+                var buffers = AudioBufferFactory.FromPcm(bytes, _logger);
+                _ = EnqueueAsync(buffers).ForgetAndLogExceptionAsync(GraphLogger, "Renvoi audio (mode Echo)");
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Erreur lors du traitement d'un tampon audio reçu.");
+        }
+        finally
+        {
+            try
+            {
+                e.Buffer?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogTrace(ex, "Erreur lors de la libération du tampon audio reçu.");
+            }
+        }
+    }
+
+    private void OnSpeechAudioReady(List<AudioMediaBuffer> buffers)
+    {
+        if (Volatile.Read(ref _shutdown) != 0)
+        {
+            AudioBufferFactory.DisposeAll(buffers);
+            _logger.LogWarning("Audio synthétisé ignoré : le flux média est en cours d'arrêt.");
+            return;
+        }
+
+        _ = EnqueueAsync(buffers).ForgetAndLogExceptionAsync(GraphLogger, "Envoi de la synthèse vocale");
+    }
+
+    private async Task EnqueueAsync(List<AudioMediaBuffer> buffers)
+    {
+        if (buffers.Count == 0)
+        {
+            return;
+        }
+
+        if (_player == null || Volatile.Read(ref _shutdown) != 0)
+        {
+            AudioBufferFactory.DisposeAll(buffers);
+            return;
+        }
+
+        await _enqueueLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (Volatile.Read(ref _shutdown) != 0)
+            {
+                AudioBufferFactory.DisposeAll(buffers);
+                return;
+            }
+
+            await _player.EnqueueBuffersAsync(buffers, new List<VideoMediaBuffer>()).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            AudioBufferFactory.DisposeAll(buffers);
+            _logger.LogError(ex, "Erreur lors de la mise en file des tampons audio.");
+        }
+        finally
+        {
+            _enqueueLock.Release();
+        }
+    }
+}

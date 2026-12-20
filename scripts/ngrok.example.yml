@@ -1,0 +1,29 @@
+# Exemple de configuration ngrok pour le développement local de TeamsVoiceBot.
+# Copiez ce fichier vers ngrok.yml, renseignez votre authtoken et adaptez les noms d'hôtes.
+#
+# Prérequis (voir README.md, section « Développement local avec ngrok ») :
+#   - un domaine dont vous maîtrisez le DNS (ex. example.com) ;
+#   - un certificat TLS valide (idéalement wildcard *.example.com) installé dans LocalMachine\My ;
+#   - des enregistrements DNS :
+#       bot.example.com   CNAME  <votre-domaine-ngrok>.ngrok-free.app   (tunnel HTTPS de signalisation)
+#       tcp.example.com   CNAME  N.tcp.ngrok.io                         (tunnel TCP média)
+#
+# Démarrage : ngrok start --all --config ngrok.yml
+
+version: "2"
+authtoken: <VOTRE_AUTHTOKEN_NGROK>
+
+tunnels:
+  # Signalisation HTTPS -> port HTTP local du bot (UseLocalDevSettings=true, BotCallingInternalPort=9442)
+  bot-signaling:
+    proto: http
+    addr: 9442
+    hostname: bot.example.com
+
+  # Média TCP -> port média local (MediaInternalPort=8445)
+  # Notez le port distant (ex. 12332) : reportez-le dans AppSettings__MediaInstanceExternalPort.
+  bot-media:
+    proto: tcp
+    addr: 8445
+    # Avec un compte ngrok payant (domaine TCP réservé) :
+    # remote_addr: <votre-domaine>.tcp.ngrok.app:12332

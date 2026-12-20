@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/TeamsVoiceBot/TeamsVoiceBot.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/TeamsVoiceBot.Tests/TeamsVoiceBot.Tests.csproj" />
+  </Folder>
+</Solution>
