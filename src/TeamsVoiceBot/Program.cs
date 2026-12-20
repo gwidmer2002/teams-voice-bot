@@ -58,9 +58,13 @@ if (appSettings.UseLocalDevSettings)
 else
 {
     var certificate = CertificateLoader.LoadFromStore(appSettings.CertificateThumbprint);
-    builder.WebHost.UseUrls(
+    // HashSet : si les deux ports internes sont identiques, on ne tente pas de lier deux fois le même port.
+    var listeningUrls = new HashSet<string>
+    {
         $"https://+:{appSettings.BotCallingInternalPort}/",
-        $"https://+:{appSettings.BotInternalPort}/");
+        $"https://+:{appSettings.BotInternalPort}/",
+    };
+    builder.WebHost.UseUrls(listeningUrls.ToArray());
     builder.WebHost.ConfigureKestrel(serverOptions =>
     {
         serverOptions.ConfigureHttpsDefaults(listenOptions => listenOptions.ServerCertificate = certificate);

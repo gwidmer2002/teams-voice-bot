@@ -17,3 +17,11 @@ appsettings.Development.json
 # Divers
 *.log
 ecs-cache/
+
+# Certificats et clés privées
+*.pem
+*.pfx
+*.p12
+*.key
+*.cer
+*.crt
