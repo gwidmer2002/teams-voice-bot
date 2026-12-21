@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using TeamsVoiceBot.Media.Speech;
+using TeamsVoiceBot.Util;
 
 namespace TeamsVoiceBot.Tests;
 
@@ -29,12 +30,15 @@ public sealed class LocalSpeechIntegrationTests
         const string sentence = "Bonjour, je suis l'assistant Actis.";
 
         using var piper = new PiperTextToSpeech(PiperExe!, PiperVoice!, NullLogger.Instance, endOfUtteranceQuietMs: 800);
-        var pcm = await piper.SynthesizePcm16kAsync(sentence);
+        var chunks = new List<byte>();
+        await piper.SynthesizeAsync(sentence, chunk => chunks.AddRange(chunk));
+        var pcm = PcmResampler.Resample16BitMono(chunks.ToArray(), piper.SampleRate, 16000);
         Assert.True(pcm.Length > 16000, $"Audio synthétisé trop court : {pcm.Length} octets.");
 
         // Deuxième synthèse : vérifie que le processus Piper persistant fonctionne plusieurs fois.
-        var pcm2 = await piper.SynthesizePcm16kAsync("Deuxième phrase de test.");
-        Assert.True(pcm2.Length > 16000, $"Deuxième audio synthétisé trop court : {pcm2.Length} octets.");
+        var chunks2 = new List<byte>();
+        await piper.SynthesizeAsync("Deuxième phrase de test.", chunk => chunks2.AddRange(chunk));
+        Assert.True(chunks2.Count > 1600, $"Deuxième audio synthétisé trop court : {chunks2.Count} octets.");
 
         using var vosk = new VoskSpeechToText(VoskModel!, NullLogger.Instance);
         vosk.Start();

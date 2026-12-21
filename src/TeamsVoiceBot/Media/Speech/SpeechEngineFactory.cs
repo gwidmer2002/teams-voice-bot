@@ -36,7 +36,8 @@ public sealed class SpeechEngineFactory
         return (
             new VoskSpeechToText(
                 _settings.VoskModelPath!,
-                _loggerFactory.CreateLogger<VoskSpeechToText>()),
+                _loggerFactory.CreateLogger<VoskSpeechToText>(),
+                _settings.VoskEndOfSpeechSilenceMs),
             new PiperTextToSpeech(
                 _settings.PiperExePath!,
                 _settings.PiperVoicePath!,

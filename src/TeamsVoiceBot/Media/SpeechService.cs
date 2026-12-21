@@ -9,10 +9,16 @@ namespace TeamsVoiceBot.Media;
 /// <summary>
 /// Chaîne vocale d'un appel : reconnaissance vocale sur le flux audio entrant, génération
 /// d'une réponse (écho ou LLM) puis synthèse vocale renvoyée dans l'appel.
+/// L'audio synthétisé est transmis à Teams au fil de l'eau, pendant la synthèse.
 /// Les moteurs STT/TTS sont fournis par <see cref="SpeechEngineFactory"/> (Azure AI Speech ou local open source).
 /// </summary>
 public sealed class SpeechService : IAsyncDisposable
 {
+    private const int TargetSampleRate = 16000;
+
+    /// <summary>Nombre de trames de 20 ms regroupées avant d'être remises au lecteur (200 ms).</summary>
+    private const int FramesPerBatch = 10;
+
     private readonly ISpeechToText _stt;
     private readonly ITextToSpeech _tts;
     private readonly IConversationService _conversation;
@@ -200,22 +206,55 @@ public sealed class SpeechService : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Synthétise le texte et envoie l'audio à Teams au fur et à mesure :
+    /// rééchantillonnage continu vers 16 kHz, regroupement en trames de 20 ms,
+    /// puis lots de 200 ms remis au lecteur pour un démarrage rapide de la lecture.
+    /// </summary>
     private async Task SynthesizeAndSendAsync(string text)
     {
-        var pcm = await _tts.SynthesizePcm16kAsync(text).ConfigureAwait(false);
-        if (pcm.Length == 0)
+        var resampler = new StreamingPcmResampler(_tts.SampleRate, TargetSampleRate);
+        var pending = new List<byte>(AudioBufferFactory.FrameBytes);
+        var batch = new List<AudioMediaBuffer>();
+        var nextTick = DateTime.UtcNow.Ticks;
+
+        void Deliver(byte[] pcm16k)
         {
-            _logger.LogWarning("La synthèse vocale n'a produit aucun audio.");
-            return;
+            pending.AddRange(pcm16k);
+
+            while (pending.Count >= AudioBufferFactory.FrameBytes)
+            {
+                var frame = pending.GetRange(0, AudioBufferFactory.FrameBytes).ToArray();
+                pending.RemoveRange(0, AudioBufferFactory.FrameBytes);
+                batch.AddRange(AudioBufferFactory.FromPcm(frame, _logger, nextTick));
+                nextTick += AudioBufferFactory.FrameTicks;
+            }
+
+            if (batch.Count >= FramesPerBatch)
+            {
+                _sendAudio(batch.ToList());
+                batch.Clear();
+            }
         }
 
-        var buffers = AudioBufferFactory.FromPcm(pcm, _logger);
-        if (buffers.Count == 0)
+        await _tts.SynthesizeAsync(text, Deliver).ConfigureAwait(false);
+
+        // Dernière trame incomplète : complétée par des zéros pour ne pas tronquer la fin de phrase.
+        if (pending.Count > 0)
         {
-            return;
+            while (pending.Count < AudioBufferFactory.FrameBytes)
+            {
+                pending.Add(0);
+            }
+
+            batch.AddRange(AudioBufferFactory.FromPcm(pending.ToArray(), _logger, nextTick));
+            pending.Clear();
         }
 
-        _logger.LogDebug("Envoi de {Count} tampons audio synthétisés ({Seconds:N1} s).", buffers.Count, buffers.Count * 0.020);
-        _sendAudio(buffers);
+        if (batch.Count > 0)
+        {
+            _sendAudio(batch.ToList());
+            batch.Clear();
+        }
     }
 }

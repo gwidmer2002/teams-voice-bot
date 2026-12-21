@@ -4,7 +4,7 @@ using Microsoft.CognitiveServices.Speech.Audio;
 namespace TeamsVoiceBot.Media.Speech;
 
 /// <summary>
-/// Synthèse vocale via Azure AI Speech, sortie WAV PCM 16 kHz mono convertie en PCM brut.
+/// Synthèse vocale via Azure AI Speech, sortie WAV PCM 16 kHz mono émise par fragments.
 /// </summary>
 public sealed class AzureTextToSpeech : ITextToSpeech
 {
@@ -32,36 +32,38 @@ public sealed class AzureTextToSpeech : ITextToSpeech
         _synthesizer = new SpeechSynthesizer(config, _audioConfig);
     }
 
-    public async Task<byte[]> SynthesizePcm16kAsync(string text, CancellationToken cancellationToken = default)
+    public int SampleRate => 16000;
+
+    public async Task SynthesizeAsync(string text, Action<byte[]> onPcmChunk, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(onPcmChunk);
+
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (Volatile.Read(ref _disposed) != 0)
             {
-                return [];
+                return;
             }
 
             var result = await _synthesizer.SpeakTextAsync(text).ConfigureAwait(false);
             if (result.Reason != ResultReason.SynthesizingAudioCompleted)
             {
                 _logger.LogError("Échec de la synthèse vocale Azure : {Reason}.", result.Reason);
-                return [];
+                return;
             }
 
             using var stream = AudioDataStream.FromResult(result);
 
             // Sortie Riff16Khz16BitMonoPcm : on ignore l'en-tête RIFF de 44 octets.
             stream.SetPosition(44);
-            using var pcm = new MemoryStream();
             var buffer = new byte[640];
             uint read;
             while ((read = stream.ReadData(buffer)) > 0)
             {
-                pcm.Write(buffer, 0, (int)read);
+                cancellationToken.ThrowIfCancellationRequested();
+                onPcmChunk(buffer.AsSpan(0, (int)read).ToArray());
             }
-
-            return pcm.ToArray();
         }
         finally
         {

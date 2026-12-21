@@ -1,20 +1,17 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
-using TeamsVoiceBot.Util;
 
 namespace TeamsVoiceBot.Media.Speech;
 
 /// <summary>
 /// Synthèse vocale locale hors ligne avec Piper (rhasspy/piper, modèles ONNX + espeak-ng).
 /// Le processus Piper est conservé entre les phrases : le modèle de voix (chargement coûteux,
-/// plusieurs secondes) n'est plus rechargé à chaque interaction.
-/// La sortie PCM du modèle (souvent 22 050 Hz) est rééchantillonnée à 16 kHz pour Teams.
+/// plusieurs secondes) n'est plus rechargé à chaque interaction. Les fragments PCM sont
+/// transmis au fil de l'eau, au taux d'échantillonnage natif du modèle.
 /// </summary>
 public sealed class PiperTextToSpeech : ITextToSpeech
 {
-    private const int TargetSampleRate = 16000;
-
     private const int MaxSynthesisSeconds = 120;
     private const int DefaultQuietMs = 500;
 
@@ -48,24 +45,29 @@ public sealed class PiperTextToSpeech : ITextToSpeech
         _modelSampleRate = ReadSampleRate(voicePath, logger);
     }
 
-    public async Task<byte[]> SynthesizePcm16kAsync(string text, CancellationToken cancellationToken = default)
+    /// <inheritdoc />
+    public int SampleRate => _modelSampleRate;
+
+    /// <inheritdoc />
+    public async Task SynthesizeAsync(string text, Action<byte[]> onPcmChunk, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(onPcmChunk);
+
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (Volatile.Read(ref _disposed) != 0)
             {
-                return [];
+                return;
             }
 
             var process = EnsureProcess();
-            using var rawOutput = new MemoryStream();
 
             // Attend la fin d'une éventuelle sortie résiduelle de la phrase précédente.
             await WaitForQuietAsync(process, requireOutput: false, cancellationToken).ConfigureAwait(false);
 
             Interlocked.Exchange(ref _lastOutputTicks, 0);
-            _chunkConsumer = chunk => rawOutput.Write(chunk);
+            _chunkConsumer = onPcmChunk;
 
             try
             {
@@ -80,12 +82,7 @@ public sealed class PiperTextToSpeech : ITextToSpeech
                 _chunkConsumer = null;
             }
 
-            var pcm = PcmResampler.Resample16BitMono(rawOutput.ToArray(), _modelSampleRate, TargetSampleRate);
-            _logger.LogDebug(
-                "Piper : {TextLength} caractères synthétisés, {Seconds:N1} s d'audio à 16 kHz.",
-                text.Length,
-                pcm.Length / 2.0 / TargetSampleRate);
-            return pcm;
+            _logger.LogDebug("Piper : synthèse terminée pour {TextLength} caractères.", text.Length);
         }
         finally
         {
@@ -214,7 +211,11 @@ public sealed class PiperTextToSpeech : ITextToSpeech
                 }
             });
 
-            _logger.LogInformation("Processus Piper démarré (voix {Voice}, {SampleRate} Hz, PID {Pid}).", Path.GetFileName(_voicePath), _modelSampleRate, process.Id);
+            _logger.LogInformation(
+                "Processus Piper démarré (voix {Voice}, {SampleRate} Hz, PID {Pid}).",
+                Path.GetFileName(_voicePath),
+                _modelSampleRate,
+                process.Id);
             return process;
         }
     }

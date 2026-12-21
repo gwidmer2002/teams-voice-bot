@@ -110,6 +110,12 @@ public sealed class AppSettings
     /// <summary>Dossier du modèle Vosk (reconnaissance vocale locale), ex. tools\vosk\vosk-model-small-fr-0.22.</summary>
     public string? VoskModelPath { get; set; }
 
+    /// <summary>
+    /// Silence (ms) après une prise de parole qui marque la fin d'énoncé côté Vosk.
+    /// Plus court = plus réactif, mais risque de couper sur une hésitation (défaut : 350).
+    /// </summary>
+    public int VoskEndOfSpeechSilenceMs { get; set; } = 350;
+
     /// <summary>Chemin de piper.exe (synthèse vocale locale).</summary>
     public string? PiperExePath { get; set; }
 

@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Threading.Channels;
 using Microsoft.Graph.Communications.Calls;
 using Microsoft.Graph.Communications.Calls.Media;
 using Microsoft.Graph.Communications.Common;
@@ -12,7 +13,8 @@ namespace TeamsVoiceBot.Bot;
 
 /// <summary>
 /// Flux média d'un appel : reçoit l'audio du socket média Teams et, selon le mode, le renvoie
-/// tel quel (Echo) ou le traite via Azure Speech + conversation (SpeechEcho / Assistant).
+/// tel quel (Echo) ou le traite via reconnaissance + conversation + synthèse (SpeechEcho / Assistant).
+/// Tous les tampons à émettre passent par une file ordonnée unique vers le lecteur audio.
 /// </summary>
 public sealed class BotMediaStream : ObjectRootDisposable
 {
@@ -22,6 +24,12 @@ public sealed class BotMediaStream : ObjectRootDisposable
     private readonly AudioVideoFramePlayer? _player;
     private readonly SpeechService? _speechService;
     private readonly SemaphoreSlim _enqueueLock = new(1, 1);
+
+    // File ordonnée : producteurs multiples (média entrant, synthèse), un seul consommateur (le lecteur).
+    private readonly Channel<List<AudioMediaBuffer>> _pendingAudio =
+        Channel.CreateUnbounded<List<AudioMediaBuffer>>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly Task _audioWriterTask;
+
     private int _shutdown;
     private int _greetingSent;
 
@@ -64,9 +72,11 @@ public sealed class BotMediaStream : ObjectRootDisposable
             _player = null;
         }
 
+        _audioWriterTask = Task.Run(ConsumePendingAudioAsync);
+
         if (_settings.Mode != BotMode.Echo)
         {
-            _speechService = new SpeechService(conversationFactory.Create(), speechEngineFactory, logger, OnSpeechAudioReady);
+            _speechService = new SpeechService(conversationFactory.Create(), speechEngineFactory, logger, QueueAudio);
         }
 
         _audioSocket.AudioSendStatusChanged += OnAudioSendStatusChanged;
@@ -101,6 +111,16 @@ public sealed class BotMediaStream : ObjectRootDisposable
             }
         }
 
+        _pendingAudio.Writer.TryComplete();
+        try
+        {
+            await _audioWriterTask.ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Erreur lors de l'arrêt de la file audio.");
+        }
+
         if (_player != null)
         {
             await _enqueueLock.WaitAsync().ConfigureAwait(false);
@@ -128,6 +148,28 @@ public sealed class BotMediaStream : ObjectRootDisposable
         }
 
         base.Dispose(disposing);
+    }
+
+    /// <summary>Met en file des tampons à émettre (ordre garanti par la file unique).</summary>
+    private void QueueAudio(List<AudioMediaBuffer> buffers)
+    {
+        if (buffers.Count == 0)
+        {
+            return;
+        }
+
+        if (Volatile.Read(ref _shutdown) != 0 || !_pendingAudio.Writer.TryWrite(buffers))
+        {
+            AudioBufferFactory.DisposeAll(buffers);
+        }
+    }
+
+    private async Task ConsumePendingAudioAsync()
+    {
+        await foreach (var buffers in _pendingAudio.Reader.ReadAllAsync().ConfigureAwait(false))
+        {
+            await EnqueueAsync(buffers).ConfigureAwait(false);
+        }
     }
 
     private void OnAudioSendStatusChanged(object? sender, AudioSendStatusChangedEventArgs e)
@@ -181,8 +223,7 @@ public sealed class BotMediaStream : ObjectRootDisposable
                 // Mode Echo : on renvoie l'audio reçu tel quel dans l'appel.
                 var bytes = new byte[length];
                 Marshal.Copy(buffer.Data, bytes, 0, length);
-                var buffers = AudioBufferFactory.FromPcm(bytes, _logger);
-                _ = EnqueueAsync(buffers).ForgetAndLogExceptionAsync(GraphLogger, "Renvoi audio (mode Echo)");
+                QueueAudio(AudioBufferFactory.FromPcm(bytes, _logger));
             }
         }
         catch (Exception ex)
@@ -200,18 +241,6 @@ public sealed class BotMediaStream : ObjectRootDisposable
                 _logger.LogTrace(ex, "Erreur lors de la libération du tampon audio reçu.");
             }
         }
-    }
-
-    private void OnSpeechAudioReady(List<AudioMediaBuffer> buffers)
-    {
-        if (Volatile.Read(ref _shutdown) != 0)
-        {
-            AudioBufferFactory.DisposeAll(buffers);
-            _logger.LogWarning("Audio synthétisé ignoré : le flux média est en cours d'arrêt.");
-            return;
-        }
-
-        _ = EnqueueAsync(buffers).ForgetAndLogExceptionAsync(GraphLogger, "Envoi de la synthèse vocale");
     }
 
     private async Task EnqueueAsync(List<AudioMediaBuffer> buffers)
