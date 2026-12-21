@@ -21,6 +21,11 @@ public sealed class ConversationServiceFactory
     /// <summary>Crée le service de conversation adapté au mode configuré.</summary>
     public IConversationService Create()
     {
+        if (_settings.Mode == BotMode.Keywords)
+        {
+            return new KeywordConversationService(_loggerFactory.CreateLogger<KeywordConversationService>());
+        }
+
         if (_settings.Mode == BotMode.Assistant)
         {
             var httpClient = _httpClientFactory.CreateClient(AppConstants.LlmHttpClientName);

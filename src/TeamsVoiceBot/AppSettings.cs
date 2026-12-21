@@ -13,6 +13,9 @@ public enum BotMode
 
     /// <summary>Reconnaissance vocale (STT), réponse générée par un LLM compatible OpenAI, puis synthèse vocale (TTS).</summary>
     Assistant,
+
+    /// <summary>Détecte des mots-clés (alarmes, trunks, historique…) et répond une confirmation d'intention.</summary>
+    Keywords,
 }
 
 /// <summary>

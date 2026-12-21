@@ -11,8 +11,9 @@ temps réel, puis :
 | Mode | Comportement |
 | --- | --- |
 | `Echo` | Renvoie aux participants l'audio brut reçu (écho). Idéal pour valider la chaîne technique ; à réserver aux tests (risque de larsen si le haut-parleur est proche du micro). |
-| `SpeechEcho` | Reconnaissance vocale (Azure AI Speech) → synthèse vocale : le bot répète avec sa propre voix. |
+| `SpeechEcho` | Reconnaissance vocale → synthèse vocale : le bot répète avec sa propre voix. |
 | `Assistant` | Reconnaissance vocale → réponse générée par un LLM compatible OpenAI → synthèse vocale. |
+| `Keywords` | Reconnaissance vocale → détection de mots-clés (alarmes, trunks, historique/logs) → confirmation d'intention en synthèse vocale. |
 
 Un message d'accueil (`GreetingText`) peut être prononcé dès que le canal audio est actif (modes `SpeechEcho` et `Assistant`).
 
