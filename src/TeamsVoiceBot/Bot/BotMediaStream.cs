@@ -76,7 +76,7 @@ public sealed class BotMediaStream : ObjectRootDisposable
 
         if (_settings.Mode != BotMode.Echo)
         {
-            _speechService = new SpeechService(conversationFactory.Create(), speechEngineFactory, logger, QueueAudio);
+            _speechService = new SpeechService(_settings, conversationFactory.Create(), speechEngineFactory, logger, QueueAudio);
         }
 
         _audioSocket.AudioSendStatusChanged += OnAudioSendStatusChanged;

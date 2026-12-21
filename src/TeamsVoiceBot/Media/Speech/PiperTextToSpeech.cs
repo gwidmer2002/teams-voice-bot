@@ -13,14 +13,15 @@ namespace TeamsVoiceBot.Media.Speech;
 public sealed class PiperTextToSpeech : ITextToSpeech
 {
     private const int MaxSynthesisSeconds = 120;
-    private const int DefaultQuietMs = 500;
+
+    /// <summary>Marqueur écrit par Piper sur stderr à la fin de chaque phrase.</summary>
+    private const string EndOfUtteranceMarker = "Real-time factor";
 
     private readonly string _exePath;
     private readonly string _voicePath;
     private readonly string _workingDirectory;
     private readonly int _modelSampleRate;
     private readonly ILogger _logger;
-    private readonly int _endOfUtteranceQuietMs;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     private readonly object _processLock = new();
@@ -28,20 +29,15 @@ public sealed class PiperTextToSpeech : ITextToSpeech
     private Task? _readerTask;
     private Task? _stderrTask;
     private volatile Action<byte[]>? _chunkConsumer;
-    private long _lastOutputTicks;
+    private long _completedUtterances;
     private int _disposed;
 
-    /// <param name="endOfUtteranceQuietMs">
-    /// Silence de sortie (ms) marquant la fin de phrase. Piper n'émet pas de marqueur de fin :
-    /// une valeur trop basse peut tronquer la fin d'une phrase sur une machine très chargée.
-    /// </param>
-    public PiperTextToSpeech(string exePath, string voicePath, ILogger logger, int endOfUtteranceQuietMs = DefaultQuietMs)
+    public PiperTextToSpeech(string exePath, string voicePath, ILogger logger)
     {
         _exePath = exePath;
         _voicePath = voicePath;
         _workingDirectory = Path.GetDirectoryName(Path.GetFullPath(exePath)) ?? ".";
         _logger = logger;
-        _endOfUtteranceQuietMs = Math.Max(100, endOfUtteranceQuietMs);
         _modelSampleRate = ReadSampleRate(voicePath, logger);
     }
 
@@ -62,11 +58,7 @@ public sealed class PiperTextToSpeech : ITextToSpeech
             }
 
             var process = EnsureProcess();
-
-            // Attend la fin d'une éventuelle sortie résiduelle de la phrase précédente.
-            await WaitForQuietAsync(process, requireOutput: false, cancellationToken).ConfigureAwait(false);
-
-            Interlocked.Exchange(ref _lastOutputTicks, 0);
+            var targetCompletion = Interlocked.Read(ref _completedUtterances) + 1;
             _chunkConsumer = onPcmChunk;
 
             try
@@ -74,8 +66,10 @@ public sealed class PiperTextToSpeech : ITextToSpeech
                 await process.StandardInput.WriteLineAsync(text.AsMemory(), cancellationToken).ConfigureAwait(false);
                 await process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
 
-                // Piper n'émet pas de marqueur de fin : la fin de phrase est détectée par un silence de sortie.
-                await WaitForQuietAsync(process, requireOutput: true, cancellationToken).ConfigureAwait(false);
+                await WaitForCompletionAsync(process, targetCompletion, cancellationToken).ConfigureAwait(false);
+
+                // Laisse les derniers octets de stdout arriver avant de couper le consommateur.
+                await Task.Delay(100, cancellationToken).ConfigureAwait(false);
             }
             finally
             {
@@ -117,33 +111,25 @@ public sealed class PiperTextToSpeech : ITextToSpeech
     }
 
     /// <summary>
-    /// Attend qu'aucun octet n'ait été produit pendant la fenêtre de silence configurée.
-    /// Avec <paramref name="requireOutput"/>=true, attend au moins une sortie avant de conclure.
+    /// Attend la fin de la phrase en cours : Piper écrit « Real-time factor » sur stderr
+    /// après avoir produit tout l'audio d'une ligne. Marqueur déterministe, contrairement à une
+    /// détection par silence de sortie qui peut tronquer l'audio sur une machine très chargée.
     /// </summary>
-    private async Task WaitForQuietAsync(Process process, bool requireOutput, CancellationToken cancellationToken)
+    private async Task WaitForCompletionAsync(Process process, long targetCompletion, CancellationToken cancellationToken)
     {
-        var quietTicks = _endOfUtteranceQuietMs * TimeSpan.TicksPerMillisecond;
         var start = DateTime.UtcNow;
-        var started = false;
-
         while (true)
         {
             await Task.Delay(50, cancellationToken).ConfigureAwait(false);
 
+            if (Interlocked.Read(ref _completedUtterances) >= targetCompletion)
+            {
+                return;
+            }
+
             if (process.HasExited)
             {
                 throw new InvalidOperationException($"Le processus Piper s'est arrêté prématurément (code {process.ExitCode}).");
-            }
-
-            var lastTicks = Interlocked.Read(ref _lastOutputTicks);
-            if (lastTicks != 0)
-            {
-                started = true;
-            }
-
-            if (started && DateTime.UtcNow.Ticks - lastTicks > quietTicks)
-            {
-                return;
             }
 
             if ((DateTime.UtcNow - start).TotalSeconds > MaxSynthesisSeconds)
@@ -151,14 +137,8 @@ public sealed class PiperTextToSpeech : ITextToSpeech
                 _logger.LogWarning("Piper : délai maximal de {Seconds} s atteint, fin de la synthèse forcée.", MaxSynthesisSeconds);
                 return;
             }
-
-            if (!requireOutput && !started && (DateTime.UtcNow - start).TotalMilliseconds > _endOfUtteranceQuietMs)
-            {
-                return;
-            }
         }
     }
-
     private Process EnsureProcess()
     {
         lock (_processLock)
@@ -193,23 +173,8 @@ public sealed class PiperTextToSpeech : ITextToSpeech
                 ?? throw new InvalidOperationException($"Impossible de démarrer Piper : {_exePath}");
 
             _process = process;
-            _lastOutputTicks = 0;
             _readerTask = Task.Run(() => ReadOutputAsync(process));
-            _stderrTask = Task.Run(async () =>
-            {
-                try
-                {
-                    var stderr = await process.StandardError.ReadToEndAsync().ConfigureAwait(false);
-                    if (!string.IsNullOrWhiteSpace(stderr))
-                    {
-                        _logger.LogWarning("Piper (stderr) : {Stderr}", stderr.Trim());
-                    }
-                }
-                catch
-                {
-                    // Processus arrêté : rien à journaliser.
-                }
-            });
+            _stderrTask = Task.Run(() => ReadDiagnosticsAsync(process));
 
             _logger.LogInformation(
                 "Processus Piper démarré (voix {Voice}, {SampleRate} Hz, PID {Pid}).",
@@ -217,6 +182,26 @@ public sealed class PiperTextToSpeech : ITextToSpeech
                 _modelSampleRate,
                 process.Id);
             return process;
+        }
+    }
+
+    private async Task ReadDiagnosticsAsync(Process process)
+    {
+        try
+        {
+            string? line;
+            while ((line = await process.StandardError.ReadLineAsync().ConfigureAwait(false)) != null)
+            {
+                _logger.LogTrace("Piper : {Line}", line);
+                if (line.Contains(EndOfUtteranceMarker, StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref _completedUtterances);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Lecture de la sortie de diagnostic Piper interrompue.");
         }
     }
 
@@ -234,8 +219,6 @@ public sealed class PiperTextToSpeech : ITextToSpeech
                     break;
                 }
 
-                // Marque la sortie AVANT de la transmettre : le consommateur peut la traiter lentement.
-                Interlocked.Exchange(ref _lastOutputTicks, DateTime.UtcNow.Ticks);
                 _chunkConsumer?.Invoke(buffer.AsSpan(0, read).ToArray());
             }
         }

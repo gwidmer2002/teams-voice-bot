@@ -112,9 +112,15 @@ public sealed class AppSettings
 
     /// <summary>
     /// Silence (ms) après une prise de parole qui marque la fin d'énoncé côté Vosk.
-    /// Plus court = plus réactif, mais risque de couper sur une hésitation (défaut : 350).
+    /// Plus court = plus réactif, mais risque de couper sur une hésitation (défaut : 500).
     /// </summary>
-    public int VoskEndOfSpeechSilenceMs { get; set; } = 350;
+    public int VoskEndOfSpeechSilenceMs { get; set; } = 500;
+
+    /// <summary>
+    /// Envoie l'audio synthétisé à Teams au fil de l'eau (pendant la synthèse) au lieu d'attendre
+    /// la fin de la phrase. Plus réactif, mais expérimental selon les environnements (défaut : false).
+    /// </summary>
+    public bool StreamTtsAudio { get; set; }
 
     /// <summary>Chemin de piper.exe (synthèse vocale locale).</summary>
     public string? PiperExePath { get; set; }

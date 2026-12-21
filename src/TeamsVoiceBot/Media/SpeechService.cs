@@ -24,21 +24,25 @@ public sealed class SpeechService : IAsyncDisposable
     private readonly IConversationService _conversation;
     private readonly ILogger _logger;
     private readonly Action<List<AudioMediaBuffer>> _sendAudio;
+    private readonly AppSettings _settings;
 
     // Sérialise les réponses vocales : une seule synthèse/réponse à la fois par appel.
     private readonly SemaphoreSlim _replyLock = new(1, 1);
     private int _disposed;
 
+    /// <param name="settings">Configuration de l'application.</param>
     /// <param name="conversation">Service générant la réponse textuelle (écho ou LLM).</param>
     /// <param name="engineFactory">Fabrique des moteurs de reconnaissance et de synthèse vocales.</param>
     /// <param name="logger">Journal.</param>
     /// <param name="sendAudio">Callback chargé de transmettre les tampons audio à Teams.</param>
     public SpeechService(
+        AppSettings settings,
         IConversationService conversation,
         SpeechEngineFactory engineFactory,
         ILogger logger,
         Action<List<AudioMediaBuffer>> sendAudio)
     {
+        _settings = settings;
         _conversation = conversation;
         _logger = logger;
         _sendAudio = sendAudio;
@@ -230,7 +234,7 @@ public sealed class SpeechService : IAsyncDisposable
                 nextTick += AudioBufferFactory.FrameTicks;
             }
 
-            if (batch.Count >= FramesPerBatch)
+            if (batch.Count >= FramesPerBatch && _settings.StreamTtsAudio)
             {
                 _sendAudio(batch.ToList());
                 batch.Clear();
