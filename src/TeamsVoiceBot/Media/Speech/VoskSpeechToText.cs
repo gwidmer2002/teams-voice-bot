@@ -79,6 +79,7 @@ public sealed class VoskSpeechToText : ISpeechToText
                 if (_recognizer.AcceptWaveform(pcm16KhzMono, pcm16KhzMono.Length))
                 {
                     // L'endpointer de Vosk a lui-même détecté une fin d'énoncé.
+                    _logger.LogInformation("Fin d'énoncé détectée par l'endpointer Vosk.");
                     Emit(_recognizer.Result());
                     _hasSpeech = false;
                     _silenceMs = 0;
@@ -98,6 +99,7 @@ public sealed class VoskSpeechToText : ISpeechToText
                     if (_silenceMs >= _endOfSpeechSilenceMs)
                     {
                         // Finalise immédiatement la phrase en cours au lieu d'attendre Vosk.
+                        _logger.LogInformation("Fin d'énoncé détectée par le VAD ({SilenceMs} ms de silence).", _silenceMs);
                         Emit(_recognizer.FinalResult());
                         _hasSpeech = false;
                         _silenceMs = 0;

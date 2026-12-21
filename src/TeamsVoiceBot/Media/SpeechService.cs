@@ -221,9 +221,12 @@ public sealed class SpeechService : IAsyncDisposable
         var pending = new List<byte>(AudioBufferFactory.FrameBytes);
         var batch = new List<AudioMediaBuffer>();
         var nextTick = DateTime.UtcNow.Ticks;
+        var dumpDir = Environment.GetEnvironmentVariable("TEAMSVOICEBOT_AUDIO_DUMP");
+        using var dump = string.IsNullOrWhiteSpace(dumpDir) ? null : new MemoryStream();
 
         void Deliver(byte[] pcm16k)
         {
+            dump?.Write(pcm16k);
             pending.AddRange(pcm16k);
 
             while (pending.Count >= AudioBufferFactory.FrameBytes)
@@ -241,7 +244,7 @@ public sealed class SpeechService : IAsyncDisposable
             }
         }
 
-        await _tts.SynthesizeAsync(text, Deliver).ConfigureAwait(false);
+        await _tts.SynthesizeAsync(text, chunk => Deliver(resampler.Process(chunk))).ConfigureAwait(false);
 
         // Dernière trame incomplète : complétée par des zéros pour ne pas tronquer la fin de phrase.
         if (pending.Count > 0)
@@ -259,6 +262,52 @@ public sealed class SpeechService : IAsyncDisposable
         {
             _sendAudio(batch.ToList());
             batch.Clear();
+        }
+
+        if (dump != null && dump.Length > 0)
+        {
+            DumpWav(dumpDir!, dump.ToArray(), text);
+        }
+    }
+
+    /// <summary>Écrit l'audio envoyé dans un WAV 16 kHz mono pour analyse/diagnostic.</summary>
+    private void DumpWav(string directory, byte[] pcm16k, string text)
+    {
+        try
+        {
+            Directory.CreateDirectory(directory);
+            var path = Path.Combine(directory, $"utterance-{DateTime.Now:yyyyMMdd-HHmmss-fff}.wav");
+            using var file = File.Create(path);
+            using var writer = new BinaryWriter(file);
+
+            const int rate = TargetSampleRate;
+            const short channels = 1;
+            const short bits = 16;
+            var dataSize = pcm16k.Length;
+            writer.Write("RIFF"u8);
+            writer.Write(36 + dataSize);
+            writer.Write("WAVE"u8);
+            writer.Write("fmt "u8);
+            writer.Write(16);
+            writer.Write((short)1);
+            writer.Write(channels);
+            writer.Write(rate);
+            writer.Write(rate * channels * bits / 8);
+            writer.Write((short)(channels * bits / 8));
+            writer.Write(bits);
+            writer.Write("data"u8);
+            writer.Write(dataSize);
+            writer.Write(pcm16k);
+
+            _logger.LogInformation(
+                "Audio envoyé archivé : {Path} ({Seconds:N1} s à 16 kHz) pour « {Text} ».",
+                path,
+                dataSize / 2.0 / rate,
+                text);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Impossible d'archiver l'audio envoyé.");
         }
     }
 }
