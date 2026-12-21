@@ -124,9 +124,10 @@ public sealed class AppSettingsValidationTests
     }
 
     [Fact]
-    public void SpeechModes_RequireSpeechSettings()
+    public void SpeechModes_WithAzureProvider_RequireSpeechKeyAndRegion()
     {
         var settings = ValidProduction(BotMode.SpeechEcho);
+        settings.SpeechProvider = "Azure";
         settings.SpeechConfigKey = null;
         settings.SpeechConfigRegion = null;
         settings.ApplyLocalDevOverrides();
@@ -135,6 +136,34 @@ public sealed class AppSettingsValidationTests
 
         Assert.Contains(errors, e => e.Contains("SpeechConfigKey", StringComparison.Ordinal));
         Assert.Contains(errors, e => e.Contains("SpeechConfigRegion", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void SpeechModes_WithoutSpeechKey_FallBackToLocalEnginesAndRequireTheirPaths()
+    {
+        // SpeechProvider=Auto sans clé Speech => moteurs locaux (Vosk + Piper).
+        var settings = ValidProduction(BotMode.SpeechEcho);
+        settings.SpeechConfigKey = null;
+        settings.SpeechConfigRegion = null;
+        settings.ApplyLocalDevOverrides();
+
+        var errors = AppSettingsValidation.Validate(settings);
+
+        Assert.Contains(errors, e => e.Contains("VoskModelPath", StringComparison.Ordinal));
+        Assert.Contains(errors, e => e.Contains("PiperExePath", StringComparison.Ordinal));
+        Assert.Contains(errors, e => e.Contains("PiperVoicePath", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void InvalidSpeechProvider_IsRejected()
+    {
+        var settings = ValidProduction(BotMode.SpeechEcho);
+        settings.SpeechProvider = "Siri";
+        settings.ApplyLocalDevOverrides();
+
+        var errors = AppSettingsValidation.Validate(settings);
+
+        Assert.Contains(errors, e => e.Contains("SpeechProvider", StringComparison.Ordinal));
     }
 
     [Fact]

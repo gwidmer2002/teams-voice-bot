@@ -118,7 +118,7 @@ Principales différences par rapport à l'exemple EchoBot d'origine :
 - Un tenant Microsoft 365 avec Teams et au moins un compte autorisé à créer des réunions.
 - Un abonnement Azure (pour la ressource **Azure Bot**).
 - Les rôles permettant de créer une application Entra ID, d'ajouter des permissions applicatives et d'accorder le consentement administrateur (Global Administrator ou Privileged Role Administrator pour le consentement).
-- Pour les modes `SpeechEcho` / `Assistant` : une ressource **Azure AI Speech** (clé + région).
+- Pour les modes `SpeechEcho` / `Assistant` : soit une ressource **Azure AI Speech** (clé + région), soit les **moteurs locaux open source** Vosk + Piper (aucune clé, voir 4.2).
 - Pour le mode `Assistant` : un accès à un point de terminaison LLM compatible OpenAI (OpenAI, Azure OpenAI, Azure AI Foundry, etc.).
 
 ### 3.1 Application Microsoft Entra ID
@@ -183,10 +183,14 @@ En cas de configuration incomplète, le processus s'arrête immédiatement en li
 | `MediaInstanceExternalPort` | non | `8445` | Port média public mappé vers `MediaInternalPort` (port distant du tunnel TCP en dev local). |
 | `UseLocalDevSettings` | non | `false` | Mode développement : HTTP sur `BotCallingInternalPort`, ports externes forcés à 443. |
 | `Mode` | non | `Echo` | `Echo`, `SpeechEcho` ou `Assistant`. |
-| `BotLanguage` | non | `fr-FR` | Langue STT/TTS. |
-| `SpeechVoiceName` | non | voix par défaut | Voix neuronale, ex. `fr-FR-DeniseNeural`. |
-| `SpeechConfigKey` | si Speech/Assistant | — | Clé Azure AI Speech. |
-| `SpeechConfigRegion` | si Speech/Assistant | — | Région Azure AI Speech (ex. `francecentral`). |
+| `SpeechProvider` | non | `Auto` | Moteur vocal : `Auto` (Azure si clé Speech, sinon local), `Azure`, `Local`. |
+| `BotLanguage` | non | `fr-FR` | Langue STT/TTS (Azure uniquement ; les moteurs locaux utilisent la langue de leur modèle). |
+| `SpeechVoiceName` | non | voix par défaut | Voix neuronale Azure, ex. `fr-FR-DeniseNeural`. |
+| `SpeechConfigKey` | si Azure | — | Clé Azure AI Speech. |
+| `SpeechConfigRegion` | si Azure | — | Région Azure AI Speech (ex. `francecentral`). |
+| `VoskModelPath` | si local | — | Dossier du modèle Vosk, ex. `tools\vosk\vosk-model-small-fr-0.22`. |
+| `PiperExePath` | si local | — | Chemin de `piper.exe`. |
+| `PiperVoicePath` | si local | — | Modèle de voix Piper `.onnx` (le `.onnx.json` doit être à côté). |
 | `GreetingText` | non | — | Phrase prononcée à l'activation du canal audio. |
 | `LlmEndpoint` | si Assistant | — | URL Chat Completions complète. |
 | `LlmApiKey` | si Assistant | — | Clé API LLM. |
@@ -218,7 +222,47 @@ setx /M AppSettings__LlmSystemPrompt "Tu es un assistant vocal utile et concis. 
 setx /M AppSettings__AdminApiKey "..."
 ```
 
-### 4.2 Exemples LLM (mode `Assistant`)
+### 4.2 Moteurs vocaux locaux (open source, sans clé)
+
+La couche vocale est interchangeable. Sans clé Azure Speech (ou avec `SpeechProvider=Local`), le bot utilise deux moteurs locaux hors ligne :
+
+- **Reconnaissance** : [Vosk](https://alphacephei.com/vosk/) (modèle français léger, adapté au CPU seul) ;
+- **Synthèse** : [Piper](https://github.com/rhasspy/piper) (voix neuronales françaises, très légères) avec rééchantillonnage 22 050 → 16 000 Hz.
+
+Mise en place (une fois) :
+
+```powershell
+$tools = 'C:\Users\Administrator\Documents\TeamsVoiceBot\tools'
+New-Item -ItemType Directory -Force $tools | Out-Null
+
+# 1) Piper (binaire Windows)
+Invoke-WebRequest 'https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip' -OutFile "$env:TEMP\piper.zip"
+Expand-Archive "$env:TEMP\piper.zip" -DestinationPath $tools -Force
+
+# 2) Voix française (tom : compatible avec le binaire Piper Windows 2023.11.14-2)
+New-Item -ItemType Directory -Force "$tools\voices" | Out-Null
+foreach ($f in 'fr_FR-tom-medium.onnx','fr_FR-tom-medium.onnx.json') {
+  Invoke-WebRequest "https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/tom/medium/$f" -OutFile "$tools\voices\$f"
+}
+
+# 3) Modèle Vosk français
+Invoke-WebRequest 'https://alphacephei.com/vosk/models/vosk-model-small-fr-0.22.zip' -OutFile "$env:TEMP\vosk-fr.zip"
+Expand-Archive "$env:TEMP\vosk-fr.zip" -DestinationPath "$tools\vosk" -Force
+```
+
+Puis dans `.env` (ou variables machine) :
+
+```dotenv
+AppSettings__Mode=SpeechEcho
+AppSettings__SpeechProvider=Local
+AppSettings__VoskModelPath=C:\Users\Administrator\Documents\TeamsVoiceBot\tools\vosk\vosk-model-small-fr-0.22
+AppSettings__PiperExePath=C:\Users\Administrator\Documents\TeamsVoiceBot\tools\piper\piper.exe
+AppSettings__PiperVoicePath=C:\Users\Administrator\Documents\TeamsVoiceBot\tools\voices\fr_FR-tom-medium.onnx
+```
+
+Le dossier `tools/` n'est pas versionné (binaires trop volumineux) : il se recrée avec les commandes ci-dessus sur chaque machine.
+
+### 4.3 Exemples LLM (mode `Assistant`)
 
 | Fournisseur | `LlmEndpoint` | `LlmApiKeyHeader` | `LlmModel` |
 | --- | --- | --- | --- |

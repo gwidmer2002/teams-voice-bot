@@ -5,6 +5,7 @@ using Microsoft.Graph.Communications.Common;
 using Microsoft.Graph.Communications.Resources;
 using Microsoft.Graph.Models;
 using TeamsVoiceBot.Media;
+using TeamsVoiceBot.Media.Speech;
 using TeamsVoiceBot.Util;
 
 namespace TeamsVoiceBot.Bot;
@@ -26,7 +27,8 @@ public sealed class CallHandler : HeartbeatHandler
         ICall statefulCall,
         AppSettings settings,
         ILogger logger,
-        ConversationServiceFactory conversationFactory)
+        ConversationServiceFactory conversationFactory,
+        SpeechEngineFactory speechEngineFactory)
         : base(TimeSpan.FromMinutes(10), statefulCall?.GraphLogger)
     {
         Call = statefulCall ?? throw new ArgumentNullException(nameof(statefulCall));
@@ -38,7 +40,7 @@ public sealed class CallHandler : HeartbeatHandler
         var mediaSession = Call.GetLocalMediaSession()
             ?? throw new InvalidOperationException($"Aucune session média locale n'est associée à l'appel {Call.Id}.");
 
-        BotMediaStream = new BotMediaStream(mediaSession, settings, GraphLogger, logger, conversationFactory);
+        BotMediaStream = new BotMediaStream(mediaSession, settings, GraphLogger, logger, conversationFactory, speechEngineFactory);
     }
 
     /// <inheritdoc />

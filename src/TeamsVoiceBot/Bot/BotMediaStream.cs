@@ -5,6 +5,7 @@ using Microsoft.Graph.Communications.Common;
 using Microsoft.Graph.Communications.Common.Telemetry;
 using Microsoft.Skype.Bots.Media;
 using TeamsVoiceBot.Media;
+using TeamsVoiceBot.Media.Speech;
 using TeamsVoiceBot.Util;
 
 namespace TeamsVoiceBot.Bot;
@@ -32,13 +33,15 @@ public sealed class BotMediaStream : ObjectRootDisposable
         AppSettings settings,
         IGraphLogger graphLogger,
         ILogger logger,
-        ConversationServiceFactory conversationFactory)
+        ConversationServiceFactory conversationFactory,
+        SpeechEngineFactory speechEngineFactory)
         : base(graphLogger)
     {
         ArgumentNullException.ThrowIfNull(mediaSession);
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(conversationFactory);
+        ArgumentNullException.ThrowIfNull(speechEngineFactory);
 
         _settings = settings;
         _logger = logger;
@@ -48,10 +51,11 @@ public sealed class BotMediaStream : ObjectRootDisposable
         try
         {
             // Lecteur audio : envoie vers Teams des trames de 20 ms (PCM 16 kHz).
+            // 300 ms de pré-tamponnage au lieu de 1000 : démarrage de la lecture plus rapide.
             _player = new AudioVideoFramePlayer(
                 (AudioSocket)_audioSocket,
                 null,
-                new AudioVideoFramePlayerSettings(new AudioSettings(20), new VideoSettings(), 1000));
+                new AudioVideoFramePlayerSettings(new AudioSettings(20), new VideoSettings(), 300));
             _logger.LogInformation("Lecteur audio créé pour l'appel.");
         }
         catch (Exception ex)
@@ -62,7 +66,7 @@ public sealed class BotMediaStream : ObjectRootDisposable
 
         if (_settings.Mode != BotMode.Echo)
         {
-            _speechService = new SpeechService(_settings, conversationFactory.Create(), logger, OnSpeechAudioReady);
+            _speechService = new SpeechService(conversationFactory.Create(), speechEngineFactory, logger, OnSpeechAudioReady);
         }
 
         _audioSocket.AudioSendStatusChanged += OnAudioSendStatusChanged;

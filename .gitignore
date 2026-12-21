@@ -25,3 +25,8 @@ ecs-cache/
 *.key
 *.cer
 *.crt
+
+# Binaires et modèles vocaux/LLM locaux (téléchargés)
+tools/
+bot-console.log
+bot-debug.log

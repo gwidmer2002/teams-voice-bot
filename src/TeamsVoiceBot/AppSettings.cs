@@ -86,20 +86,41 @@ public sealed class AppSettings
     public BotMode Mode { get; set; } = BotMode.Echo;
 
     // ---------------------------------------------------------------------
-    // Azure AI Speech (modes SpeechEcho et Assistant)
+    // Moteurs vocaux (modes SpeechEcho et Assistant)
     // ---------------------------------------------------------------------
 
-    /// <summary>Langue de reconnaissance et de synthèse (ex. fr-FR).</summary>
+    /// <summary>
+    /// Moteur de reconnaissance et de synthèse vocales : Auto (défaut : Azure si une clé Speech est
+    /// configurée, sinon local open source), Azure ou Local.
+    /// </summary>
+    public string SpeechProvider { get; set; } = "Auto";
+
+    /// <summary>Langue de reconnaissance et de synthèse Azure (ex. fr-FR). Ignorée par les moteurs locaux (la langue est celle du modèle).</summary>
     public string BotLanguage { get; set; } = "fr-FR";
 
-    /// <summary>Voix neuronale de synthèse (optionnel, ex. fr-FR-DeniseNeural). Vide = voix par défaut de la langue.</summary>
+    /// <summary>Voix neuronale Azure (optionnel, ex. fr-FR-DeniseNeural). Vide = voix par défaut de la langue.</summary>
     public string? SpeechVoiceName { get; set; }
 
-    /// <summary>Clé de la ressource Azure AI Speech.</summary>
+    /// <summary>Clé de la ressource Azure AI Speech (mode Azure).</summary>
     public string? SpeechConfigKey { get; set; }
 
     /// <summary>Région de la ressource Azure AI Speech (ex. francecentral, westeurope).</summary>
     public string? SpeechConfigRegion { get; set; }
+
+    /// <summary>Dossier du modèle Vosk (reconnaissance vocale locale), ex. tools\vosk\vosk-model-small-fr-0.22.</summary>
+    public string? VoskModelPath { get; set; }
+
+    /// <summary>Chemin de piper.exe (synthèse vocale locale).</summary>
+    public string? PiperExePath { get; set; }
+
+    /// <summary>Chemin du modèle de voix Piper (.onnx ; le fichier .onnx.json doit être à côté).</summary>
+    public string? PiperVoicePath { get; set; }
+
+    /// <summary>True si le moteur vocal choisi est Azure AI Speech (clé Speech configurée en mode Auto, ou mode Azure explicite).</summary>
+    public bool UsesAzureSpeech =>
+        string.Equals(SpeechProvider?.Trim(), "Azure", StringComparison.OrdinalIgnoreCase) ||
+        (string.Equals(SpeechProvider?.Trim(), "Auto", StringComparison.OrdinalIgnoreCase) &&
+         !string.IsNullOrWhiteSpace(SpeechConfigKey));
 
     /// <summary>Phrase prononcée par le bot dès que le canal audio est actif (optionnel, modes SpeechEcho/Assistant).</summary>
     public string? GreetingText { get; set; }
@@ -227,19 +248,47 @@ public static class AppSettingsValidation
         }
         else
         {
-            if (string.IsNullOrWhiteSpace(s.SpeechConfigKey))
+            var provider = (s.SpeechProvider ?? "Auto").Trim();
+            if (!provider.Equals("Auto", StringComparison.OrdinalIgnoreCase) &&
+                !provider.Equals("Azure", StringComparison.OrdinalIgnoreCase) &&
+                !provider.Equals("Local", StringComparison.OrdinalIgnoreCase))
             {
-                errors.Add($"SpeechConfigKey est obligatoire en mode {s.Mode} (clé de la ressource Azure AI Speech).");
+                errors.Add($"SpeechProvider invalide : '{s.SpeechProvider}'. Valeurs acceptées : Auto, Azure, Local.");
             }
-
-            if (string.IsNullOrWhiteSpace(s.SpeechConfigRegion))
+            else if (s.UsesAzureSpeech)
             {
-                errors.Add($"SpeechConfigRegion est obligatoire en mode {s.Mode} (région de la ressource Azure AI Speech).");
+                if (string.IsNullOrWhiteSpace(s.SpeechConfigKey))
+                {
+                    errors.Add($"SpeechConfigKey est obligatoire en mode {s.Mode} avec Azure AI Speech (ou passez SpeechProvider=Local).");
+                }
+
+                if (string.IsNullOrWhiteSpace(s.SpeechConfigRegion))
+                {
+                    errors.Add($"SpeechConfigRegion est obligatoire en mode {s.Mode} avec Azure AI Speech.");
+                }
+
+                if (string.IsNullOrWhiteSpace(s.BotLanguage))
+                {
+                    errors.Add("BotLanguage est obligatoire en mode SpeechEcho/Assistant avec Azure AI Speech (par exemple fr-FR).");
+                }
             }
-
-            if (string.IsNullOrWhiteSpace(s.BotLanguage))
+            else
             {
-                errors.Add("BotLanguage est obligatoire en mode SpeechEcho/Assistant (par exemple fr-FR).");
+                // Moteurs locaux open source (Vosk + Piper).
+                if (string.IsNullOrWhiteSpace(s.VoskModelPath) || !Directory.Exists(s.VoskModelPath))
+                {
+                    errors.Add($"VoskModelPath doit pointer vers un modèle Vosk existant en mode {s.Mode} local (ex. tools\\vosk\\vosk-model-small-fr-0.22).");
+                }
+
+                if (string.IsNullOrWhiteSpace(s.PiperExePath) || !File.Exists(s.PiperExePath))
+                {
+                    errors.Add("PiperExePath doit pointer vers piper.exe existant en mode vocal local.");
+                }
+
+                if (string.IsNullOrWhiteSpace(s.PiperVoicePath) || !File.Exists(s.PiperVoicePath))
+                {
+                    errors.Add("PiperVoicePath doit pointer vers un modèle de voix Piper (.onnx) existant en mode vocal local.");
+                }
             }
         }
 

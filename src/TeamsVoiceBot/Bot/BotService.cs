@@ -13,6 +13,7 @@ using Microsoft.Identity.Client;
 using Microsoft.Skype.Bots.Media;
 using TeamsVoiceBot.Constants;
 using TeamsVoiceBot.Media;
+using TeamsVoiceBot.Media.Speech;
 using TeamsVoiceBot.Models;
 using TeamsVoiceBot.Util;
 
@@ -31,6 +32,7 @@ public sealed class BotService : IBotService, IDisposable
     private readonly AppSettings _settings;
     private readonly IBotMediaLogger _mediaPlatformLogger;
     private readonly ConversationServiceFactory _conversationFactory;
+    private readonly SpeechEngineFactory _speechEngineFactory;
 
     /// <summary>Réunions réservées : clé de réunion -> identifiant d'appel (évite les doubles participations).</summary>
     private readonly ConcurrentDictionary<string, string> _meetingCallIds = new();
@@ -49,13 +51,15 @@ public sealed class BotService : IBotService, IDisposable
         ILogger<BotService> logger,
         AppSettings settings,
         IBotMediaLogger mediaLogger,
-        ConversationServiceFactory conversationFactory)
+        ConversationServiceFactory conversationFactory,
+        SpeechEngineFactory speechEngineFactory)
     {
         _graphLogger = graphLogger;
         _logger = logger;
         _settings = settings;
         _mediaPlatformLogger = mediaLogger;
         _conversationFactory = conversationFactory;
+        _speechEngineFactory = speechEngineFactory;
     }
 
     /// <inheritdoc />
@@ -377,7 +381,7 @@ public sealed class BotService : IBotService, IDisposable
         {
             try
             {
-                var callHandler = new CallHandler(call, _settings, _logger, _conversationFactory);
+                var callHandler = new CallHandler(call, _settings, _logger, _conversationFactory, _speechEngineFactory);
                 CallHandlers[call.Id] = callHandler;
                 call.OnUpdated += CallOnUpdated;
                 ReserveMeetingThread(call);

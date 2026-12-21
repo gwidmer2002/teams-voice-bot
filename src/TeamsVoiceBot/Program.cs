@@ -6,6 +6,7 @@ using TeamsVoiceBot;
 using TeamsVoiceBot.Bot;
 using TeamsVoiceBot.Constants;
 using TeamsVoiceBot.Media;
+using TeamsVoiceBot.Media.Speech;
 using TeamsVoiceBot.Security;
 using TeamsVoiceBot.Util;
 
@@ -87,6 +88,7 @@ builder.Services.AddHttpClient(AppConstants.LlmHttpClientName, client =>
 builder.Services.AddSingleton<IGraphLogger>(_ => new GraphLogger(AppConstants.BotName, redirectToTrace: true));
 builder.Services.AddSingleton<IBotMediaLogger, BotMediaLogger>();
 builder.Services.AddSingleton<ConversationServiceFactory>();
+builder.Services.AddSingleton<SpeechEngineFactory>();
 builder.Services.AddSingleton<IBotService, BotService>();
 builder.Services.AddScoped<ApiKeyAuthFilter>();
 
