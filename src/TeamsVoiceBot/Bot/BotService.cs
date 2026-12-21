@@ -130,6 +130,13 @@ public sealed class BotService : IBotService, IDisposable
         Client.Calls().OnUpdated += CallsOnUpdated;
 
         _logger.LogInformation("Client Graph Communications prêt.");
+
+        // Préchauffe les moteurs vocaux (chargement du modèle Piper/Vosk) et pré-génère
+        // le message d'accueil en arrière-plan : le décrochage suivant est immédiat.
+        if (_settings.Mode != BotMode.Echo)
+        {
+            _ = Task.Run(() => SpeechService.PrewarmGreetingAsync(_settings, _speechEngineFactory, _logger));
+        }
     }
 
     /// <inheritdoc />

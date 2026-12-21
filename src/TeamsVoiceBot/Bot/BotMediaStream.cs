@@ -193,6 +193,14 @@ public sealed class BotMediaStream : ObjectRootDisposable
             return;
         }
 
+        // Message d'accueil pré-généré au démarrage : lecture immédiate au décrochage.
+        if (SpeechService.TryGetGreetingAudio(_settings, out var greetingPcm))
+        {
+            _logger.LogInformation("Envoi du message d'accueil (pré-généré).");
+            QueueAudio(AudioBufferFactory.FromPcm(greetingPcm, _logger));
+            return;
+        }
+
         _logger.LogInformation("Envoi du message d'accueil.");
         _ = _speechService.SpeakAsync(_settings.GreetingText!).ForgetAndLogExceptionAsync(GraphLogger, "Envoi du message d'accueil");
     }

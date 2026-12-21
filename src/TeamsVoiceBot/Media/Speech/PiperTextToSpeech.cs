@@ -6,9 +6,9 @@ namespace TeamsVoiceBot.Media.Speech;
 
 /// <summary>
 /// Synthèse vocale locale hors ligne avec Piper (rhasspy/piper, modèles ONNX + espeak-ng).
-/// Le processus Piper est conservé entre les phrases : le modèle de voix (chargement coûteux,
-/// plusieurs secondes) n'est plus rechargé à chaque interaction. Les fragments PCM sont
-/// transmis au fil de l'eau, au taux d'échantillonnage natif du modèle.
+/// Le processus Piper est PARTAGÉ par toutes les instances du bot : le modèle de voix
+/// (chargement coûteux, plusieurs secondes) n'est chargé qu'une fois par processus serveur.
+/// Les fragments PCM sont transmis au fil de l'eau, au taux natif du modèle.
 /// </summary>
 public sealed class PiperTextToSpeech : ITextToSpeech
 {
@@ -17,19 +17,22 @@ public sealed class PiperTextToSpeech : ITextToSpeech
     /// <summary>Marqueur écrit par Piper sur stderr à la fin de chaque phrase.</summary>
     private const string EndOfUtteranceMarker = "Real-time factor";
 
+    // --- Ressources partagées (une seule instance native Piper par configuration voix) ---
+    private static readonly object SharedLock = new();
+    private static readonly SemaphoreSlim SharedGate = new(1, 1);
+    private static Process? _sharedProcess;
+    private static Task? _readerTask;
+    private static Task? _stderrTask;
+    private static long _completedUtterances;
+    private static volatile Action<byte[]>? _chunkConsumer;
+    private static string? _sharedProcessKey;
+
+    // --- Configuration de l'instance ---
     private readonly string _exePath;
     private readonly string _voicePath;
     private readonly string _workingDirectory;
     private readonly int _modelSampleRate;
     private readonly ILogger _logger;
-    private readonly SemaphoreSlim _gate = new(1, 1);
-
-    private readonly object _processLock = new();
-    private Process? _process;
-    private Task? _readerTask;
-    private Task? _stderrTask;
-    private volatile Action<byte[]>? _chunkConsumer;
-    private long _completedUtterances;
     private int _disposed;
 
     public PiperTextToSpeech(string exePath, string voicePath, ILogger logger)
@@ -44,12 +47,46 @@ public sealed class PiperTextToSpeech : ITextToSpeech
     /// <inheritdoc />
     public int SampleRate => _modelSampleRate;
 
+    /// <summary>
+    /// Préchauffe le moteur : démarre le processus partagé et charge le modèle de voix
+    /// (quelques secondes) pendant le démarrage du bot plutôt qu'au premier appel.
+    /// </summary>
+    public static async Task WarmUpAsync(string exePath, string voicePath, ILogger logger, CancellationToken cancellationToken = default)
+    {
+        using var piper = new PiperTextToSpeech(exePath, voicePath, logger);
+        await piper.SynthesizeAsync("Bonjour.", _ => { }, cancellationToken).ConfigureAwait(false);
+        logger.LogInformation("Moteur vocal Piper préchauffé.");
+    }
+
+    /// <summary>Arrête le processus Piper partagé (à l'arrêt de l'application).</summary>
+    public static void ShutdownShared()
+    {
+        lock (SharedLock)
+        {
+            try
+            {
+                if (_sharedProcess is { HasExited: false })
+                {
+                    _sharedProcess.Kill(entireProcessTree: true);
+                }
+            }
+            catch
+            {
+                // Arrêt best-effort.
+            }
+
+            _sharedProcess?.Dispose();
+            _sharedProcess = null;
+            _sharedProcessKey = null;
+        }
+    }
+
     /// <inheritdoc />
     public async Task SynthesizeAsync(string text, Action<byte[]> onPcmChunk, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(onPcmChunk);
 
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await SharedGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (Volatile.Read(ref _disposed) != 0)
@@ -57,7 +94,7 @@ public sealed class PiperTextToSpeech : ITextToSpeech
                 return;
             }
 
-            var process = EnsureProcess();
+            var process = EnsureSharedProcess();
             var targetCompletion = Interlocked.Read(ref _completedUtterances) + 1;
             _chunkConsumer = onPcmChunk;
 
@@ -76,38 +113,18 @@ public sealed class PiperTextToSpeech : ITextToSpeech
                 _chunkConsumer = null;
             }
 
-            _logger.LogDebug("Piper : synthèse terminée pour {TextLength} caractères.", text.Length);
+            _logger.LogTrace("Piper : synthèse terminée pour {TextLength} caractères.", text.Length);
         }
         finally
         {
-            _gate.Release();
+            SharedGate.Release();
         }
     }
 
+    /// <summary>Le processus partagé survit à l'instance : rien à libérer ici.</summary>
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) == 1)
-        {
-            return;
-        }
-
-        lock (_processLock)
-        {
-            try
-            {
-                if (_process is { HasExited: false })
-                {
-                    _process.Kill(entireProcessTree: true);
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Erreur mineure lors de l'arrêt du processus Piper.");
-            }
-
-            _process?.Dispose();
-            _process = null;
-        }
+        Interlocked.Exchange(ref _disposed, 1);
     }
 
     /// <summary>
@@ -115,7 +132,7 @@ public sealed class PiperTextToSpeech : ITextToSpeech
     /// après avoir produit tout l'audio d'une ligne. Marqueur déterministe, contrairement à une
     /// détection par silence de sortie qui peut tronquer l'audio sur une machine très chargée.
     /// </summary>
-    private async Task WaitForCompletionAsync(Process process, long targetCompletion, CancellationToken cancellationToken)
+    private static async Task WaitForCompletionAsync(Process process, long targetCompletion, CancellationToken cancellationToken)
     {
         var start = DateTime.UtcNow;
         while (true)
@@ -134,23 +151,24 @@ public sealed class PiperTextToSpeech : ITextToSpeech
 
             if ((DateTime.UtcNow - start).TotalSeconds > MaxSynthesisSeconds)
             {
-                _logger.LogWarning("Piper : délai maximal de {Seconds} s atteint, fin de la synthèse forcée.", MaxSynthesisSeconds);
                 return;
             }
         }
     }
-    private Process EnsureProcess()
-    {
-        lock (_processLock)
-        {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-            if (_process is { HasExited: false })
+    private Process EnsureSharedProcess()
+    {
+        lock (SharedLock)
+        {
+            var key = $"{_exePath}|{_voicePath}";
+            if (_sharedProcess is { HasExited: false } && _sharedProcessKey == key)
             {
-                return _process;
+                return _sharedProcess;
             }
 
-            _process?.Dispose();
+            _sharedProcess?.Dispose();
+            _sharedProcessKey = key;
+            Interlocked.Exchange(ref _completedUtterances, 0);
 
             var startInfo = new ProcessStartInfo
             {
@@ -172,7 +190,7 @@ public sealed class PiperTextToSpeech : ITextToSpeech
             var process = Process.Start(startInfo)
                 ?? throw new InvalidOperationException($"Impossible de démarrer Piper : {_exePath}");
 
-            _process = process;
+            _sharedProcess = process;
             _readerTask = Task.Run(() => ReadOutputAsync(process));
             _stderrTask = Task.Run(() => ReadDiagnosticsAsync(process));
 
@@ -185,27 +203,26 @@ public sealed class PiperTextToSpeech : ITextToSpeech
         }
     }
 
-    private async Task ReadDiagnosticsAsync(Process process)
+    private static async Task ReadDiagnosticsAsync(Process process)
     {
         try
         {
             string? line;
             while ((line = await process.StandardError.ReadLineAsync().ConfigureAwait(false)) != null)
             {
-                _logger.LogTrace("Piper : {Line}", line);
                 if (line.Contains(EndOfUtteranceMarker, StringComparison.Ordinal))
                 {
                     Interlocked.Increment(ref _completedUtterances);
                 }
             }
         }
-        catch (Exception ex)
+        catch
         {
-            _logger.LogDebug(ex, "Lecture de la sortie de diagnostic Piper interrompue.");
+            // Processus arrêté : rien à journaliser.
         }
     }
 
-    private async Task ReadOutputAsync(Process process)
+    private static async Task ReadOutputAsync(Process process)
     {
         var buffer = new byte[4096];
         try
@@ -222,9 +239,9 @@ public sealed class PiperTextToSpeech : ITextToSpeech
                 _chunkConsumer?.Invoke(buffer.AsSpan(0, read).ToArray());
             }
         }
-        catch (Exception ex)
+        catch
         {
-            _logger.LogDebug(ex, "Lecture de la sortie Piper interrompue.");
+            // Processus arrêté : l'erreur remonte via WaitForCompletionAsync (HasExited).
         }
     }
 

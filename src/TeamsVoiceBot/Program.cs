@@ -126,6 +126,7 @@ finally
 {
     // Termine les appels en cours et libère le client Graph Communications.
     await bot.Shutdown();
+    PiperTextToSpeech.ShutdownShared();
 }
 
 static string? FindEnvFile(string contentRoot)

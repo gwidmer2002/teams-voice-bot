@@ -64,6 +64,12 @@ public sealed class SpeechPipelineIntegrationTests
 
             var sentSeconds = totalBytes / 2.0 / 16000;
             Assert.InRange(sentSeconds, 2.0, 6.0);
+
+            // Pré-génération du message d'accueil : mis en cache pour une lecture immédiate au décrochage.
+            settings.GreetingText = "Bonjour.";
+            await SpeechService.PrewarmGreetingAsync(settings, engineFactory, NullLogger.Instance);
+            Assert.True(SpeechService.TryGetGreetingAudio(settings, out var greetingPcm));
+            Assert.InRange(greetingPcm.Length / 2.0 / 16000, 0.3, 4.0);
         }
         finally
         {

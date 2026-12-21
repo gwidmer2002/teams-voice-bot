@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using Microsoft.Graph.Communications.Calls.Media;
 using Microsoft.Skype.Bots.Media;
@@ -18,6 +19,9 @@ public sealed class SpeechService : IAsyncDisposable
 
     /// <summary>Nombre de trames de 20 ms regroupées avant d'être remises au lecteur (200 ms).</summary>
     private const int FramesPerBatch = 10;
+
+    /// <summary>Message d'accueil déjà synthétisé (PCM 16 kHz), indexé par configuration de voix.</summary>
+    private static readonly ConcurrentDictionary<string, byte[]> GreetingCache = new();
 
     private readonly ISpeechToText _stt;
     private readonly ITextToSpeech _tts;
@@ -56,6 +60,69 @@ public sealed class SpeechService : IAsyncDisposable
     {
         _stt.Start();
         _logger.LogInformation("Chaîne vocale démarrée.");
+    }
+
+    /// <summary>
+    /// Pré-génère le message d'accueil (et préchauffe les moteurs vocaux) au démarrage du bot,
+    /// pour qu'il soit joué immédiatement au décrochage.
+    /// </summary>
+    public static async Task PrewarmGreetingAsync(AppSettings settings, SpeechEngineFactory engineFactory, ILogger logger)
+    {
+        if (settings.Mode == BotMode.Echo || string.IsNullOrWhiteSpace(settings.GreetingText))
+        {
+            return;
+        }
+
+        var key = GetGreetingCacheKey(settings);
+        if (GreetingCache.ContainsKey(key))
+        {
+            return;
+        }
+
+        try
+        {
+            using var collected = new MemoryStream();
+            var service = new SpeechService(settings, new EchoConversationService(), engineFactory, logger, buffers =>
+            {
+                foreach (var buffer in buffers)
+                {
+                    var bytes = new byte[buffer.Length];
+                    Marshal.Copy(buffer.Data, bytes, 0, bytes.Length);
+                    collected.Write(bytes);
+                    buffer.Dispose();
+                }
+            });
+
+            await service.SpeakAsync(settings.GreetingText!).ConfigureAwait(false);
+            await service.DisposeAsync().ConfigureAwait(false);
+
+            var pcm = collected.ToArray();
+            if (pcm.Length > 0)
+            {
+                GreetingCache[key] = pcm;
+                logger.LogInformation("Message d'accueil pré-généré ({Seconds:N1} s d'audio).", pcm.Length / 2.0 / TargetSampleRate);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Pré-génération du message d'accueil impossible ; il sera synthétisé au décrochage.");
+        }
+    }
+
+    /// <summary>Récupère le message d'accueil pré-généré, s'il est disponible.</summary>
+    public static bool TryGetGreetingAudio(AppSettings settings, out byte[] pcm16k)
+    {
+        return GreetingCache.TryGetValue(GetGreetingCacheKey(settings), out pcm16k!);
+    }
+
+    private static string GetGreetingCacheKey(AppSettings settings)
+    {
+        return string.Join(
+            '|',
+            settings.GreetingText,
+            settings.PiperVoicePath,
+            settings.SpeechVoiceName,
+            settings.BotLanguage);
     }
 
     /// <summary>
