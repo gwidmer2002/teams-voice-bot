@@ -10,11 +10,16 @@ namespace TeamsVoiceBot.Media;
 /// </summary>
 public sealed class KeywordConversationService : IConversationService
 {
-    private static readonly (string[] Keywords, string Response)[] Rules =
+    /// <summary>
+    /// Règles de détection, dans l'ordre de priorité. Un motif terminé par « * » correspond
+    /// à toute forme commençant par la racine (alarm* -> alarme, alarmes, alarmé...), sinon le mot
+    /// doit être exact (log, logs). La détection porte sur chaque mot de la phrase, sans accents.
+    /// </summary>
+    private static readonly (string[] Patterns, string Response)[] Rules =
     [
-        (["alarme", "alarmes"], "J'ai compris que tu veux la liste des alarmes."),
-        (["trunk", "trunks"], "J'ai compris que tu veux le statut des trunks."),
-        (["historique", "log", "logs"], "J'ai compris que tu veux voir l'historique de tes appels."),
+        (["alarm*"], "J'ai compris que tu veux la liste des alarmes."),
+        (["trunk*", "tronc*"], "J'ai compris que tu veux le statut des trunks."),
+        (["histor*", "log", "logs"], "J'ai compris que tu veux voir l'historique de tes appels."),
     ];
 
     private const string FallbackResponse = "Je n'ai pas compris. Tu peux dire : alarmes, trunks, ou historique.";
@@ -30,9 +35,9 @@ public sealed class KeywordConversationService : IConversationService
     {
         var tokens = Tokenize(userText ?? string.Empty);
 
-        foreach (var (keywords, response) in Rules)
+        foreach (var (patterns, response) in Rules)
         {
-            var match = keywords.FirstOrDefault(keyword => tokens.Contains(keyword));
+            var match = patterns.FirstOrDefault(pattern => tokens.Any(token => TokenMatches(token, pattern)));
             if (match != null)
             {
                 _logger.LogInformation("Mot-clé détecté : {Keyword} -> {Response}", match, response);
@@ -42,6 +47,14 @@ public sealed class KeywordConversationService : IConversationService
 
         _logger.LogInformation("Aucun mot-clé reconnu dans : {Text}", userText);
         return Task.FromResult<string?>(FallbackResponse);
+    }
+
+    /// <summary>Un motif « racine* » correspond au préfixe ; sinon le mot doit être identique.</summary>
+    private static bool TokenMatches(string token, string pattern)
+    {
+        return pattern.EndsWith('*')
+            ? token.StartsWith(pattern[..^1], StringComparison.Ordinal)
+            : string.Equals(token, pattern, StringComparison.Ordinal);
     }
 
     /// <summary>Découpe le texte en mots minuscules sans accents (ex. « Alarmes ! » -> alarmes).</summary>
