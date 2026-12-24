@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using TeamsVoiceBot.Bot;
+using TeamsVoiceBot.Constants;
 
 namespace TeamsVoiceBot.Controllers;
 
@@ -23,6 +24,7 @@ public sealed class HealthController : ControllerBase
         return Ok(new
         {
             status = "ok",
+            version = AppInfo.Version,
             mode = _settings.Mode.ToString(),
             activeCalls = _botService.CallHandlers.Count,
             localDev = _settings.UseLocalDevSettings,

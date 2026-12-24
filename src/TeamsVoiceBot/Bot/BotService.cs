@@ -66,7 +66,8 @@ public sealed class BotService : IBotService, IDisposable
     public void Initialize()
     {
         _logger.LogInformation(
-            "Initialisation du bot : mode={Mode}, cloud={Cloud}, langues={Language}, devLocal={LocalDev}.",
+            "Initialisation du bot v{Version} : mode={Mode}, cloud={Cloud}, langues={Language}, devLocal={LocalDev}.",
+            Constants.AppInfo.Version,
             _settings.Mode,
             _settings.Cloud,
             _settings.BotLanguage,

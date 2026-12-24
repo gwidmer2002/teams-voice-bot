@@ -17,6 +17,8 @@ temps réel, puis :
 
 Un message d'accueil (`GreetingText`) peut être prononcé dès que le canal audio est actif (modes `SpeechEcho` et `Assistant`).
 
+**Version actuelle : `1.0.0`** — voir [CHANGELOG.md](CHANGELOG.md). La version est exposée par `GET /health` (champ `version`), journalisée au démarrage, et correspond au tag GitHub `v1.0.0` et à sa release.
+
 ---
 
 ## 1. État d'avancement
@@ -438,7 +440,46 @@ Notes :
 
 ---
 
-## 10. Références
+## 10. Gestion des versions
+
+TeamsVoiceBot suit le versionnage sémantique **SemVer** `MAJOR.MINEUR.CORRECTIF` :
+
+| Composante | Quand l'incrémenter | Exemples |
+| --- | --- | --- |
+| `MAJOR` | changement incompatible (API, configuration, comportement) | refonte des modes, changement de format de `.env` |
+| `MINEUR` | nouvelle fonctionnalité compatible | nouveau mode, nouveau mot-clé, nouvel outil de supervision |
+| `CORRECTIF` | correction de bug sans changement de fonctionnalité | latence, audio, arrêt du service |
+
+La version est définie à un seul endroit : `src/TeamsVoiceBot/TeamsVoiceBot.csproj`
+(`Version`, `AssemblyVersion`, `FileVersion`, `InformationalVersion`). Elle est ensuite visible dans :
+
+- `GET /health` → champ `"version": "1.0.0"` ;
+- les journaux au démarrage (`TeamsVoiceBot version 1.0.0 démarrage...` et `Initialisation du bot v1.0.0`) ;
+- les tags GitHub `vX.Y.Z` et les releases associées ;
+- `CHANGELOG.md`.
+
+### Publier une nouvelle version
+
+1. Rédigez la section `## [X.Y.Z] - AAAA-MM-JJ` en haut de `CHANGELOG.md`.
+2. Lancez, depuis la racine du dépôt :
+
+```powershell
+.\scripts\release.ps1 -Version 1.1.0
+```
+
+Le script met à jour le `.csproj`, exécute les tests, crée le commit `chore(release): v1.1.0`, pose le tag annoté `v1.1.0`, pousse `main` et le tag sur GitHub, puis crée la release GitHub avec les notes extraites du `CHANGELOG.md`.
+
+3. Redéployez le service sur le serveur :
+
+```powershell
+.\scripts\install-service.ps1 -StartService
+```
+
+(ou `.\scripts\sync-env-to-machine.ps1 -RestartService` si seul le `.env` a changé).
+
+---
+
+## 11. Références
 
 - Dépôt d'exemples : <https://github.com/microsoftgraph/microsoft-graph-comms-samples> (exemple utilisé : `Samples/PublicSamples/EchoBot`)
 - Documentation SDK Graph Communications : <https://microsoftgraph.github.io/microsoft-graph-comms-samples/docs/>

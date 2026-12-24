@@ -111,6 +111,10 @@ if (OperatingSystem.IsWindows() && WindowsServiceHelpers.IsWindowsService())
 }
 
 var app = builder.Build();
+app.Logger.LogInformation(
+    "TeamsVoiceBot version {Version} démarrage (environnement {Environment})...",
+    AppInfo.Version,
+    app.Environment.EnvironmentName);
 
 if (app.Environment.IsDevelopment())
 {
