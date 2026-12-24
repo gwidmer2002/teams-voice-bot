@@ -5,7 +5,7 @@ namespace TeamsVoiceBot.Media;
 /// </summary>
 public sealed class EchoConversationService : IConversationService
 {
-    public Task<string?> RespondAsync(string userText, CancellationToken cancellationToken = default)
+    public Task<string?> RespondAsync(string userText, string languageCode, CancellationToken cancellationToken = default)
     {
         return Task.FromResult<string?>(userText);
     }

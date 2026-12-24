@@ -2,6 +2,32 @@ namespace TeamsVoiceBot.Tests;
 
 public sealed class AppSettingsValidationTests
 {
+    private static readonly string LocalEngineRoot = Path.Combine(Path.GetTempPath(), "TeamsVoiceBotTests", Guid.NewGuid().ToString("N"));
+
+    /// <summary>Crée des fichiers/dossiers factices pour les moteurs vocaux locaux (FR + EN).</summary>
+    private static void EnsureLocalEnginePaths(AppSettings settings)
+    {
+        foreach (var directory in new[] { "vosk-fr", "vosk-en" })
+        {
+            Directory.CreateDirectory(Path.Combine(LocalEngineRoot, directory));
+        }
+
+        Directory.CreateDirectory(Path.Combine(LocalEngineRoot, "piper"));
+        var piperExe = Path.Combine(LocalEngineRoot, "piper", "piper.exe");
+        if (!File.Exists(piperExe)) File.WriteAllBytes(piperExe, []);
+        foreach (var voice in new[] { "fr.onnx", "en.onnx" })
+        {
+            var path = Path.Combine(LocalEngineRoot, voice);
+            if (!File.Exists(path)) File.WriteAllBytes(path, []);
+        }
+
+        settings.VoskModelPath = Path.Combine(LocalEngineRoot, "vosk-fr");
+        settings.VoskEnglishModelPath = Path.Combine(LocalEngineRoot, "vosk-en");
+        settings.PiperExePath = piperExe;
+        settings.PiperVoicePath = Path.Combine(LocalEngineRoot, "fr.onnx");
+        settings.PiperEnglishVoicePath = Path.Combine(LocalEngineRoot, "en.onnx");
+    }
+
     private static AppSettings ValidProduction(BotMode mode = BotMode.Echo)
     {
         return new AppSettings
@@ -27,6 +53,12 @@ public sealed class AppSettingsValidationTests
         settings.ServiceDnsName = "bot.example.com";
         settings.MediaDnsName = "media.example.com";
         settings.MediaInstanceExternalPort = 12332;
+
+        // Sans clé Speech, les modes vocaux basculent automatiquement sur les moteurs locaux (Vosk + Piper).
+        settings.SpeechConfigKey = null;
+        settings.SpeechConfigRegion = null;
+        settings.SpeechProvider = "Auto";
+        EnsureLocalEnginePaths(settings);
         return settings;
     }
 
@@ -152,6 +184,38 @@ public sealed class AppSettingsValidationTests
         Assert.Contains(errors, e => e.Contains("VoskModelPath", StringComparison.Ordinal));
         Assert.Contains(errors, e => e.Contains("PiperExePath", StringComparison.Ordinal));
         Assert.Contains(errors, e => e.Contains("PiperVoicePath", StringComparison.Ordinal));
+        // Le choix de langue au premier prompt est actif par défaut : les moteurs anglais sont requis.
+        Assert.Contains(errors, e => e.Contains("VoskEnglishModelPath", StringComparison.Ordinal));
+        Assert.Contains(errors, e => e.Contains("PiperEnglishVoicePath", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void LocalEngines_WithLanguageSelection_RequireEnglishAssets()
+    {
+        var settings = ValidLocalDev(BotMode.SpeechEcho);
+        settings.AskLanguageOnFirstPrompt = true;
+        settings.VoskEnglishModelPath = null;
+        settings.PiperEnglishVoicePath = null;
+        settings.ApplyLocalDevOverrides();
+
+        var errors = AppSettingsValidation.Validate(settings);
+
+        Assert.Contains(errors, e => e.Contains("VoskEnglishModelPath", StringComparison.Ordinal));
+        Assert.Contains(errors, e => e.Contains("PiperEnglishVoicePath", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void LocalEngines_WithoutLanguageSelection_DoNotRequireEnglishAssets()
+    {
+        var settings = ValidLocalDev(BotMode.SpeechEcho);
+        settings.AskLanguageOnFirstPrompt = false;
+        settings.VoskEnglishModelPath = null;
+        settings.PiperEnglishVoicePath = null;
+        settings.ApplyLocalDevOverrides();
+
+        var errors = AppSettingsValidation.Validate(settings);
+
+        Assert.Empty(errors);
     }
 
     [Fact]

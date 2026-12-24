@@ -13,7 +13,9 @@ temps réel, puis :
 | `Echo` | Renvoie aux participants l'audio brut reçu (écho). Idéal pour valider la chaîne technique ; à réserver aux tests (risque de larsen si le haut-parleur est proche du micro). |
 | `SpeechEcho` | Reconnaissance vocale → synthèse vocale : le bot répète avec sa propre voix. |
 | `Assistant` | Reconnaissance vocale → réponse générée par un LLM compatible OpenAI → synthèse vocale. |
-| `Keywords` | Reconnaissance vocale → détection de mots-clés (alarmes, trunks, historique/logs) → confirmation d'intention en synthèse vocale. |
+| `Keywords` | Reconnaissance vocale → détection de mots-clés (alarmes, trunks, historique/logs — ou alarms, trunks, history/logs en anglais) → confirmation d'intention en synthèse vocale. |
+
+**Choix de la langue au premier prompt** (`AskLanguageOnFirstPrompt=true`, actif par défaut) : le message d'accueil demande la langue désirée (« Pour continuer en français, dites français. To continue in English, say English. »). Dès que vous dites « français »/« French » ou « English »/« anglais », le bot confirme dans la langue choisie puis bascule pour tout l'appel : reconnaissance vocale, réponses et voix de synthèse dans cette langue. Le prompt français dit « la société **Actisse** » (graphie volontaire pour que le S final soit prononcé par la synthèse vocale).
 
 Un message d'accueil (`GreetingText`) peut être prononcé dès que le canal audio est actif (modes `SpeechEcho` et `Assistant`).
 
@@ -189,12 +191,18 @@ En cas de configuration incomplète, le processus s'arrête immédiatement en li
 | `Mode` | non | `Echo` | `Echo`, `SpeechEcho` ou `Assistant`. |
 | `SpeechProvider` | non | `Auto` | Moteur vocal : `Auto` (Azure si clé Speech, sinon local), `Azure`, `Local`. |
 | `BotLanguage` | non | `fr-FR` | Langue STT/TTS (Azure uniquement ; les moteurs locaux utilisent la langue de leur modèle). |
-| `SpeechVoiceName` | non | voix par défaut | Voix neuronale Azure, ex. `fr-FR-DeniseNeural`. |
+| `SpeechVoiceName` | non | voix par défaut | Voix neuronale Azure française, ex. `fr-FR-DeniseNeural`. |
+| `SpeechVoiceNameEnglish` | non | `en-US-AriaNeural` | Voix neuronale Azure anglaise. |
 | `SpeechConfigKey` | si Azure | — | Clé Azure AI Speech. |
 | `SpeechConfigRegion` | si Azure | — | Région Azure AI Speech (ex. `francecentral`). |
-| `VoskModelPath` | si local | — | Dossier du modèle Vosk, ex. `tools\vosk\vosk-model-small-fr-0.22`. |
+| `VoskModelPath` | si local | — | Dossier du modèle Vosk français, ex. `tools\vosk\vosk-model-fr-0.22`. |
+| `VoskEnglishModelPath` | si local + choix de langue | — | Dossier du modèle Vosk anglais, ex. `tools\vosk\vosk-model-small-en-us-0.15`. |
 | `PiperExePath` | si local | — | Chemin de `piper.exe`. |
-| `PiperVoicePath` | si local | — | Modèle de voix Piper `.onnx` (le `.onnx.json` doit être à côté). |
+| `PiperVoicePath` | si local | — | Voix Piper française `.onnx` (le `.onnx.json` doit être à côté). |
+| `PiperEnglishVoicePath` | si local + choix de langue | — | Voix Piper anglaise `.onnx`, ex. `tools\voices\en_US-lessac-medium.onnx`. |
+| `AskLanguageOnFirstPrompt` | non | `true` | Au premier prompt, demander la langue (français ou English) puis converser dans la langue choisie. |
+| `VoskEndOfSpeechSilenceMs` | non | `500` | Silence (ms) marquant la fin d'énoncé côté Vosk (350 en production sur ce serveur). |
+| `StreamTtsAudio` | non | `false` | Envoie l'audio synthétisé à Teams pendant la synthèse (plus réactif). |
 | `GreetingText` | non | — | Phrase prononcée à l'activation du canal audio. |
 | `LlmEndpoint` | si Assistant | — | URL Chat Completions complète. |
 | `LlmApiKey` | si Assistant | — | Clé API LLM. |
@@ -230,8 +238,9 @@ setx /M AppSettings__AdminApiKey "..."
 
 La couche vocale est interchangeable. Sans clé Azure Speech (ou avec `SpeechProvider=Local`), le bot utilise deux moteurs locaux hors ligne :
 
-- **Reconnaissance** : [Vosk](https://alphacephei.com/vosk/) (modèle français léger, adapté au CPU seul) ;
-- **Synthèse** : [Piper](https://github.com/rhasspy/piper) (voix neuronales françaises, très légères) avec rééchantillonnage 22 050 → 16 000 Hz.
+- **Reconnaissance** : [Vosk](https://alphacephei.com/vosk/) (modèle français `vosk-model-fr-0.22` — le plus précis — et modèle anglais léger `vosk-model-small-en-us-0.15`) ;
+- **Synthèse** : [Piper](https://github.com/rhasspy/piper) (voix neuronales `fr_FR-tom-medium` et `en_US-lessac-medium`), avec rééchantillonnage vers 16 000 Hz (44 100 ou 22 050 Hz → 16 000 Hz).
+- **Bilingue** : si `AskLanguageOnFirstPrompt=true`, les deux modèles de reconnaissance écoutent jusqu'au choix de langue (« français » ou « English »), puis seuls les moteurs de la langue choisie restent actifs (voir « Choix de la langue au premier prompt » plus haut).
 
 Mise en place (une fois) :
 
@@ -243,25 +252,34 @@ New-Item -ItemType Directory -Force $tools | Out-Null
 Invoke-WebRequest 'https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip' -OutFile "$env:TEMP\piper.zip"
 Expand-Archive "$env:TEMP\piper.zip" -DestinationPath $tools -Force
 
-# 2) Voix française (tom : compatible avec le binaire Piper Windows 2023.11.14-2)
+# 2) Voix françaises et anglaises (tom et lessac : compatibles avec le binaire Piper Windows 2023.11.14-2)
 New-Item -ItemType Directory -Force "$tools\voices" | Out-Null
 foreach ($f in 'fr_FR-tom-medium.onnx','fr_FR-tom-medium.onnx.json') {
   Invoke-WebRequest "https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/tom/medium/$f" -OutFile "$tools\voices\$f"
 }
+foreach ($f in 'en_US-lessac-medium.onnx','en_US-lessac-medium.onnx.json') {
+  Invoke-WebRequest "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/$f" -OutFile "$tools\voices\$f"
+}
 
-# 3) Modèle Vosk français
-Invoke-WebRequest 'https://alphacephei.com/vosk/models/vosk-model-small-fr-0.22.zip' -OutFile "$env:TEMP\vosk-fr.zip"
+# 3) Modèle Vosk français (grand modèle, ~2,4 Go) et modèle anglais léger
+Invoke-WebRequest 'https://alphacephei.com/vosk/models/vosk-model-fr-0.22.zip' -OutFile "$env:TEMP\vosk-fr.zip"
 Expand-Archive "$env:TEMP\vosk-fr.zip" -DestinationPath "$tools\vosk" -Force
+Invoke-WebRequest 'https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip' -OutFile "$env:TEMP\vosk-en.zip"
+Expand-Archive "$env:TEMP\vosk-en.zip" -DestinationPath "$tools\vosk" -Force
 ```
 
 Puis dans `.env` (ou variables machine) :
 
 ```dotenv
-AppSettings__Mode=SpeechEcho
+AppSettings__Mode=Keywords
 AppSettings__SpeechProvider=Local
-AppSettings__VoskModelPath=C:\Users\Administrator\Documents\TeamsVoiceBot\tools\vosk\vosk-model-small-fr-0.22
+AppSettings__VoskModelPath=C:\Users\Administrator\Documents\TeamsVoiceBot\tools\vosk\vosk-model-fr-0.22
+AppSettings__VoskEnglishModelPath=C:\Users\Administrator\Documents\TeamsVoiceBot\tools\vosk\vosk-model-small-en-us-0.15
 AppSettings__PiperExePath=C:\Users\Administrator\Documents\TeamsVoiceBot\tools\piper\piper.exe
 AppSettings__PiperVoicePath=C:\Users\Administrator\Documents\TeamsVoiceBot\tools\voices\fr_FR-tom-medium.onnx
+AppSettings__PiperEnglishVoicePath=C:\Users\Administrator\Documents\TeamsVoiceBot\tools\voices\en_US-lessac-medium.onnx
+AppSettings__AskLanguageOnFirstPrompt=true
+AppSettings__GreetingText="Je suis l'assistant vocal de la société Actisse. Pour continuer en français, dites français. To continue in English, say English."
 ```
 
 Le dossier `tools/` n'est pas versionné (binaires trop volumineux) : il se recrée avec les commandes ci-dessus sur chaque machine.

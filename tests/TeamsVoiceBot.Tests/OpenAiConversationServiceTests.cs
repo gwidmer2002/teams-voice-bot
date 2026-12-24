@@ -72,7 +72,7 @@ public sealed class OpenAiConversationServiceTests
         var handler = new StubHandler(_ => JsonResponse(HttpStatusCode.OK, CompletionJson("  Bonjour !  ")));
         var service = new OpenAiConversationService(new HttpClient(handler), BaseSettings(), NullLogger<OpenAiConversationService>.Instance);
 
-        var reply = await service.RespondAsync("Salut");
+        var reply = await service.RespondAsync("Salut", "fr");
 
         Assert.Equal("Bonjour !", reply);
         var request = Assert.Single(handler.Requests);
@@ -98,7 +98,7 @@ public sealed class OpenAiConversationServiceTests
         var handler = new StubHandler(_ => JsonResponse(HttpStatusCode.OK, CompletionJson("OK")));
         var service = new OpenAiConversationService(new HttpClient(handler), settings, NullLogger<OpenAiConversationService>.Instance);
 
-        var reply = await service.RespondAsync("Bonjour");
+        var reply = await service.RespondAsync("Bonjour", "fr");
 
         Assert.Equal("OK", reply);
         var request = Assert.Single(handler.Requests);
@@ -114,9 +114,9 @@ public sealed class OpenAiConversationServiceTests
         var handler = new StubHandler(_ => JsonResponse(HttpStatusCode.OK, CompletionJson("Réponse")));
         var service = new OpenAiConversationService(new HttpClient(handler), settings, NullLogger<OpenAiConversationService>.Instance);
 
-        await service.RespondAsync("Question 1");
-        await service.RespondAsync("Question 2");
-        await service.RespondAsync("Question 3");
+        await service.RespondAsync("Question 1", "fr");
+        await service.RespondAsync("Question 2", "fr");
+        await service.RespondAsync("Question 3", "fr");
 
         var lastBody = handler.Requests[2].Body;
         using var document = JsonDocument.Parse(lastBody);
@@ -148,9 +148,9 @@ public sealed class OpenAiConversationServiceTests
         });
         var service = new OpenAiConversationService(new HttpClient(handler), BaseSettings(), NullLogger<OpenAiConversationService>.Instance);
 
-        Assert.Equal("Réponse 1", await service.RespondAsync("Question 1"));
-        Assert.Null(await service.RespondAsync("Question 2"));
-        Assert.Equal("Réponse 3", await service.RespondAsync("Question 3"));
+        Assert.Equal("Réponse 1", await service.RespondAsync("Question 1", "fr"));
+        Assert.Null(await service.RespondAsync("Question 2", "fr"));
+        Assert.Equal("Réponse 3", await service.RespondAsync("Question 3", "fr"));
 
         // La question en échec ne doit pas être conservée dans l'historique.
         using var document = JsonDocument.Parse(handler.Requests[2].Body);
@@ -167,7 +167,7 @@ public sealed class OpenAiConversationServiceTests
         var handler = new StubHandler(_ => JsonResponse(HttpStatusCode.OK, "pas du json"));
         var service = new OpenAiConversationService(new HttpClient(handler), BaseSettings(), NullLogger<OpenAiConversationService>.Instance);
 
-        Assert.Null(await service.RespondAsync("Bonjour"));
+        Assert.Null(await service.RespondAsync("Bonjour", "fr"));
     }
 
     [Fact]
@@ -176,7 +176,7 @@ public sealed class OpenAiConversationServiceTests
         var handler = new StubHandler(_ => JsonResponse(HttpStatusCode.OK, CompletionJson("   ")));
         var service = new OpenAiConversationService(new HttpClient(handler), BaseSettings(), NullLogger<OpenAiConversationService>.Instance);
 
-        Assert.Null(await service.RespondAsync("Bonjour"));
+        Assert.Null(await service.RespondAsync("Bonjour", "fr"));
     }
 
     [Fact]
@@ -187,7 +187,7 @@ public sealed class OpenAiConversationServiceTests
         var handler = new DelayingHandler(TimeSpan.FromSeconds(10));
         var service = new OpenAiConversationService(new HttpClient(handler), settings, NullLogger<OpenAiConversationService>.Instance);
 
-        Assert.Null(await service.RespondAsync("Bonjour"));
+        Assert.Null(await service.RespondAsync("Bonjour", "fr"));
     }
 
     [Fact]
@@ -196,8 +196,26 @@ public sealed class OpenAiConversationServiceTests
         var handler = new StubHandler(_ => JsonResponse(HttpStatusCode.OK, CompletionJson("OK")));
         var service = new OpenAiConversationService(new HttpClient(handler), BaseSettings(), NullLogger<OpenAiConversationService>.Instance);
 
-        Assert.Null(await service.RespondAsync("   "));
+        Assert.Null(await service.RespondAsync("   ", "fr"));
         Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task RespondAsync_InEnglish_AddsEnglishInstructionToSystemMessages()
+    {
+        var handler = new StubHandler(_ => JsonResponse(HttpStatusCode.OK, CompletionJson("Hello!")));
+        var service = new OpenAiConversationService(new HttpClient(handler), BaseSettings(), NullLogger<OpenAiConversationService>.Instance);
+
+        var reply = await service.RespondAsync("Hello", "en");
+
+        Assert.Equal("Hello!", reply);
+        using var document = JsonDocument.Parse(Assert.Single(handler.Requests).Body);
+        var messages = document.RootElement.GetProperty("messages").EnumerateArray()
+            .Select(m => (Role: m.GetProperty("role").GetString(), Content: m.GetProperty("content").GetString()))
+            .ToList();
+        Assert.Equal(("system", "Tu es un test."), messages[0]);
+        Assert.Equal(("system", "Always answer in English."), messages[1]);
+        Assert.Equal(("user", "Hello"), messages[2]);
     }
 
     private sealed class DelayingHandler : HttpMessageHandler

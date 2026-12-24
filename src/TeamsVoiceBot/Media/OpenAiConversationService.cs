@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using TeamsVoiceBot.Media.Speech;
 
 namespace TeamsVoiceBot.Media;
 
@@ -26,7 +27,7 @@ public sealed class OpenAiConversationService : IConversationService
         _logger = logger;
     }
 
-    public async Task<string?> RespondAsync(string userText, CancellationToken cancellationToken = default)
+    public async Task<string?> RespondAsync(string userText, string languageCode, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(userText))
         {
@@ -41,6 +42,11 @@ public sealed class OpenAiConversationService : IConversationService
             if (!string.IsNullOrWhiteSpace(_settings.LlmSystemPrompt))
             {
                 messages.Add(new ChatMessage("system", _settings.LlmSystemPrompt));
+            }
+
+            if (LanguageSelection.Normalize(languageCode) == "en")
+            {
+                messages.Add(new ChatMessage("system", "Always answer in English."));
             }
 
             messages.AddRange(_history);

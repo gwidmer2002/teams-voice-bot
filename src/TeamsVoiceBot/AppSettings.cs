@@ -101,8 +101,11 @@ public sealed class AppSettings
     /// <summary>Langue de reconnaissance et de synthèse Azure (ex. fr-FR). Ignorée par les moteurs locaux (la langue est celle du modèle).</summary>
     public string BotLanguage { get; set; } = "fr-FR";
 
-    /// <summary>Voix neuronale Azure (optionnel, ex. fr-FR-DeniseNeural). Vide = voix par défaut de la langue.</summary>
+    /// <summary>Voix neuronale Azure française (optionnel, ex. fr-FR-DeniseNeural). Vide = voix par défaut de la langue.</summary>
     public string? SpeechVoiceName { get; set; }
+
+    /// <summary>Voix neuronale Azure anglaise (optionnel, défaut : en-US-AriaNeural).</summary>
+    public string? SpeechVoiceNameEnglish { get; set; }
 
     /// <summary>Clé de la ressource Azure AI Speech (mode Azure).</summary>
     public string? SpeechConfigKey { get; set; }
@@ -110,14 +113,23 @@ public sealed class AppSettings
     /// <summary>Région de la ressource Azure AI Speech (ex. francecentral, westeurope).</summary>
     public string? SpeechConfigRegion { get; set; }
 
-    /// <summary>Dossier du modèle Vosk (reconnaissance vocale locale), ex. tools\vosk\vosk-model-small-fr-0.22.</summary>
+    /// <summary>Dossier du modèle Vosk (reconnaissance vocale locale), ex. tools\vosk\vosk-model-fr-0.22.</summary>
     public string? VoskModelPath { get; set; }
+
+    /// <summary>Dossier du modèle Vosk anglais (utilisé pour le choix de langue et les conversations en anglais).</summary>
+    public string? VoskEnglishModelPath { get; set; }
 
     /// <summary>
     /// Silence (ms) après une prise de parole qui marque la fin d'énoncé côté Vosk.
     /// Plus court = plus réactif, mais risque de couper sur une hésitation (défaut : 500).
     /// </summary>
     public int VoskEndOfSpeechSilenceMs { get; set; } = 500;
+
+    /// <summary>
+    /// Au premier prompt, le bot demande la langue désirée (français ou English) puis poursuit
+    /// dans la langue choisie (reconnaissance, réponses et voix). Défaut : true.
+    /// </summary>
+    public bool AskLanguageOnFirstPrompt { get; set; } = true;
 
     /// <summary>
     /// Envoie l'audio synthétisé à Teams au fil de l'eau (pendant la synthèse) au lieu d'attendre
@@ -133,8 +145,11 @@ public sealed class AppSettings
     /// <summary>Chemin de piper.exe (synthèse vocale locale).</summary>
     public string? PiperExePath { get; set; }
 
-    /// <summary>Chemin du modèle de voix Piper (.onnx ; le fichier .onnx.json doit être à côté).</summary>
+    /// <summary>Chemin du modèle de voix Piper française (.onnx ; le fichier .onnx.json doit être à côté).</summary>
     public string? PiperVoicePath { get; set; }
+
+    /// <summary>Chemin du modèle de voix Piper anglaise (.onnx, ex. en_US-lessac-medium.onnx).</summary>
+    public string? PiperEnglishVoicePath { get; set; }
 
     /// <summary>True si le moteur vocal choisi est Azure AI Speech (clé Speech configurée en mode Auto, ou mode Azure explicite).</summary>
     public bool UsesAzureSpeech =>
@@ -308,6 +323,19 @@ public static class AppSettingsValidation
                 if (string.IsNullOrWhiteSpace(s.PiperVoicePath) || !File.Exists(s.PiperVoicePath))
                 {
                     errors.Add("PiperVoicePath doit pointer vers un modèle de voix Piper (.onnx) existant en mode vocal local.");
+                }
+
+                if (s.AskLanguageOnFirstPrompt)
+                {
+                    if (string.IsNullOrWhiteSpace(s.VoskEnglishModelPath) || !Directory.Exists(s.VoskEnglishModelPath))
+                    {
+                        errors.Add("VoskEnglishModelPath doit pointer vers le modèle Vosk anglais (ex. tools\\vosk\\vosk-model-small-en-us-0.15) quand AskLanguageOnFirstPrompt=true.");
+                    }
+
+                    if (string.IsNullOrWhiteSpace(s.PiperEnglishVoicePath) || !File.Exists(s.PiperEnglishVoicePath))
+                    {
+                        errors.Add("PiperEnglishVoicePath doit pointer vers une voix Piper anglaise (.onnx, ex. tools\\voices\\en_US-lessac-medium.onnx) quand AskLanguageOnFirstPrompt=true.");
+                    }
                 }
             }
         }

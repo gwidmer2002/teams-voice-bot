@@ -1,28 +1,32 @@
 using System.Globalization;
 using System.Text;
+using TeamsVoiceBot.Media.Speech;
 
 namespace TeamsVoiceBot.Media;
 
 /// <summary>
 /// Mode Keywords : détecte des mots-clés dans la phrase reconnue et répond une confirmation
-/// d'intention (en attendant le branchement aux données réelles du SBC).
-/// La correspondance porte sur les mots complets, sans tenir compte des accents ni de la casse.
+/// d'intention, en français ou en anglais selon la langue choisie au premier prompt.
+/// La correspondance porte sur des racines de mots, sans tenir compte des accents ni de la casse.
 /// </summary>
 public sealed class KeywordConversationService : IConversationService
 {
-    /// <summary>
-    /// Règles de détection, dans l'ordre de priorité. Un motif terminé par « * » correspond
-    /// à toute forme commençant par la racine (alarm* -> alarme, alarmes, alarmé...), sinon le mot
-    /// doit être exact (log, logs). La détection porte sur chaque mot de la phrase, sans accents.
-    /// </summary>
-    private static readonly (string[] Patterns, string Response)[] Rules =
+    private static readonly (string[] Patterns, string Response)[] FrenchRules =
     [
         (["alarm*"], "J'ai compris que tu veux la liste des alarmes."),
         (["trunk*", "tronc*"], "J'ai compris que tu veux le statut des trunks."),
         (["histor*", "log", "logs"], "J'ai compris que tu veux voir l'historique de tes appels."),
     ];
 
-    private const string FallbackResponse = "Je n'ai pas compris. Tu peux dire : alarmes, trunks, ou historique.";
+    private static readonly (string[] Patterns, string Response)[] EnglishRules =
+    [
+        (["alarm*"], "I understand you want the list of alarms."),
+        (["trunk*"], "I understand you want the trunk status."),
+        (["histor*", "log", "logs"], "I understand you want to see your call history."),
+    ];
+
+    private const string FrenchFallback = "Je n'ai pas compris. Tu peux dire : alarmes, trunks, ou historique.";
+    private const string EnglishFallback = "I didn't understand. You can say: alarms, trunks, or history.";
 
     private readonly ILogger _logger;
 
@@ -31,34 +35,28 @@ public sealed class KeywordConversationService : IConversationService
         _logger = logger;
     }
 
-    public Task<string?> RespondAsync(string userText, CancellationToken cancellationToken = default)
+    public Task<string?> RespondAsync(string userText, string languageCode, CancellationToken cancellationToken = default)
     {
+        var english = LanguageSelection.Normalize(languageCode) == "en";
+        var rules = english ? EnglishRules : FrenchRules;
         var tokens = Tokenize(userText ?? string.Empty);
 
-        foreach (var (patterns, response) in Rules)
+        foreach (var (patterns, response) in rules)
         {
-            var match = patterns.FirstOrDefault(pattern => tokens.Any(token => TokenMatches(token, pattern)));
+            var match = patterns.FirstOrDefault(pattern => tokens.Any(token => LanguageSelection.Matches(token, pattern)));
             if (match != null)
             {
-                _logger.LogInformation("Mot-clé détecté : {Keyword} -> {Response}", match, response);
+                _logger.LogInformation("Mot-clé détecté ({Language}) : {Keyword} -> {Response}", english ? "en" : "fr", match, response);
                 return Task.FromResult<string?>(response);
             }
         }
 
-        _logger.LogInformation("Aucun mot-clé reconnu dans : {Text}", userText);
-        return Task.FromResult<string?>(FallbackResponse);
-    }
-
-    /// <summary>Un motif « racine* » correspond au préfixe ; sinon le mot doit être identique.</summary>
-    private static bool TokenMatches(string token, string pattern)
-    {
-        return pattern.EndsWith('*')
-            ? token.StartsWith(pattern[..^1], StringComparison.Ordinal)
-            : string.Equals(token, pattern, StringComparison.Ordinal);
+        _logger.LogInformation("Aucun mot-clé reconnu ({Language}) dans : {Text}", english ? "en" : "fr", userText);
+        return Task.FromResult<string?>(english ? EnglishFallback : FrenchFallback);
     }
 
     /// <summary>Découpe le texte en mots minuscules sans accents (ex. « Alarmes ! » -> alarmes).</summary>
-    private static HashSet<string> Tokenize(string text)
+    internal static HashSet<string> Tokenize(string text)
     {
         var decomposed = text.ToLowerInvariant().Normalize(NormalizationForm.FormD);
         var builder = new StringBuilder(decomposed.Length);

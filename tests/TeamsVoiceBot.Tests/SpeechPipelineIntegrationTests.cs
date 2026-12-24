@@ -17,12 +17,15 @@ public sealed class SpeechPipelineIntegrationTests
 
     private static string PiperExe => Path.Combine(ToolsRoot, "piper", "piper.exe");
     private static string PiperVoice => Path.Combine(ToolsRoot, "voices", "fr_FR-tom-medium.onnx");
+    private static string PiperEnglishVoice => Path.Combine(ToolsRoot, "voices", "en_US-lessac-medium.onnx");
     private static string VoskModel => Path.Combine(ToolsRoot, "vosk", "vosk-model-small-fr-0.22");
+    private static string VoskEnglishModel => Path.Combine(ToolsRoot, "vosk", "vosk-model-small-en-us-0.15");
 
     [Fact]
     public async Task SpeakAsync_SentAudioDuration_MatchesRealSpeechDuration()
     {
-        if (!File.Exists(PiperExe) || !File.Exists(PiperVoice) || !Directory.Exists(VoskModel))
+        if (!File.Exists(PiperExe) || !File.Exists(PiperVoice) || !Directory.Exists(VoskModel) ||
+            !File.Exists(PiperEnglishVoice) || !Directory.Exists(VoskEnglishModel))
         {
             return; // outils locaux absents : test ignoré
         }
@@ -32,8 +35,12 @@ public sealed class SpeechPipelineIntegrationTests
             Mode = BotMode.SpeechEcho,
             SpeechProvider = "Local",
             VoskModelPath = VoskModel,
+            VoskEnglishModelPath = VoskEnglishModel,
             PiperExePath = PiperExe,
             PiperVoicePath = PiperVoice,
+            PiperEnglishVoicePath = PiperEnglishVoice,
+            AskLanguageOnFirstPrompt = true,
+            GreetingText = "Bonjour.",
         };
 
         var engineFactory = new SpeechEngineFactory(settings, NullLoggerFactory.Instance);
@@ -66,7 +73,7 @@ public sealed class SpeechPipelineIntegrationTests
             Assert.InRange(sentSeconds, 2.0, 6.0);
 
             // Pré-génération du message d'accueil : mis en cache pour une lecture immédiate au décrochage.
-            settings.GreetingText = "Bonjour.";
+            // Avec AskLanguageOnFirstPrompt=true, préchauffe aussi le modèle Vosk et la voix anglaises.
             await SpeechService.PrewarmGreetingAsync(settings, engineFactory, NullLogger.Instance);
             Assert.True(SpeechService.TryGetGreetingAudio(settings, out var greetingPcm));
             Assert.InRange(greetingPcm.Length / 2.0 / 16000, 0.3, 4.0);

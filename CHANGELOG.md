@@ -3,6 +3,23 @@
 Toutes les versions notables de TeamsVoiceBot sont documentées ici.
 Format : [SemVer](https://semver.org/lang/fr/) (`MAJOR.MINEUR.CORRECTIF`). Voir la section « Gestion des versions » du README.
 
+## [1.1.0] - 2026-12-24
+
+### Ajouté
+
+- **Version anglaise** : reconnaissance vocale anglaise (Vosk `vosk-model-small-en-us-0.15`), voix Piper anglaise (`en_US-lessac-medium`) et réponses en anglais en mode `Keywords` (alarms, trunks, history/logs) comme en mode `Assistant` (consigne « Always answer in English. »).
+- **Choix de la langue au premier prompt** (`AskLanguageOnFirstPrompt`, actif par défaut) : le message d'accueil demande la langue ; le bot écoute simultanément les modèles français et anglais, puis bascule pour tout l'appel (reconnaissance, réponses, voix) dans la langue choisie (« français »/« French » ou « English »/« anglais »). Préchargement des moteurs des deux langues au démarrage.
+- Nouvelles options : `VoskEnglishModelPath`, `PiperEnglishVoicePath`, `SpeechVoiceNameEnglish`, `AskLanguageOnFirstPrompt`.
+
+### Modifié
+
+- Message d'accueil français : « Je suis l'assistant vocal de la société **Actisse** » (graphie volontaire pour que le S final soit prononcé par la synthèse vocale) suivi de la demande de langue.
+- Les processus Piper persistants sont désormais gérés par voix : les voix française et anglaise peuvent coexister sans redémarrage.
+
+### Corrigé
+
+- Analyse des tests historiques : tous les appels `IConversationService.RespondAsync` reçoivent explicitement la langue de la conversation.
+
 ## [1.0.0] - 2026-12-24
 
 Première version stabilisée, déployée en service Windows.

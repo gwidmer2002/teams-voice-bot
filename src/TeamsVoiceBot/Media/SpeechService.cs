@@ -9,9 +9,11 @@ namespace TeamsVoiceBot.Media;
 
 /// <summary>
 /// Chaîne vocale d'un appel : reconnaissance vocale sur le flux audio entrant, génération
-/// d'une réponse (écho ou LLM) puis synthèse vocale renvoyée dans l'appel.
+/// d'une réponse (écho, mots-clés ou LLM) puis synthèse vocale renvoyée dans l'appel.
 /// L'audio synthétisé est transmis à Teams au fil de l'eau, pendant la synthèse.
-/// Les moteurs STT/TTS sont fournis par <see cref="SpeechEngineFactory"/> (Azure AI Speech ou local open source).
+/// Si <see cref="AppSettings.AskLanguageOnFirstPrompt"/> est actif, le premier prompt demande la langue
+/// (français ou English) : les deux moteurs de reconnaissance écoute jusqu'au choix, puis le moteur
+/// (reconnaissance, voix, réponses) de la langue choisie prend le relais pour tout l'appel.
 /// </summary>
 public sealed class SpeechService : IAsyncDisposable
 {
@@ -20,22 +22,37 @@ public sealed class SpeechService : IAsyncDisposable
     /// <summary>Nombre de trames de 20 ms regroupées avant d'être remises au lecteur (200 ms).</summary>
     private const int FramesPerBatch = 10;
 
+    private const string FrenchConfirmation = "Très bien, je continue en français. Vous pouvez demander les alarmes, les trunks, ou l'historique.";
+    private const string EnglishConfirmation = "Great, I will continue in English. You can ask for alarms, trunks, or call history.";
+
     /// <summary>Message d'accueil déjà synthétisé (PCM 16 kHz), indexé par configuration de voix.</summary>
     private static readonly ConcurrentDictionary<string, byte[]> GreetingCache = new();
 
-    private readonly ISpeechToText _stt;
-    private readonly ITextToSpeech _tts;
+    private readonly AppSettings _settings;
     private readonly IConversationService _conversation;
+    private readonly SpeechEngineFactory _engineFactory;
     private readonly ILogger _logger;
     private readonly Action<List<AudioMediaBuffer>> _sendAudio;
-    private readonly AppSettings _settings;
 
     // Sérialise les réponses vocales : une seule synthèse/réponse à la fois par appel.
     private readonly SemaphoreSlim _replyLock = new(1, 1);
+
+    // Protège le remplacement des moteurs (choix de langue) face au thread média qui pousse l'audio.
+    private readonly object _engineLock = new();
+
+    private ISpeechToText? _stt;
+    private string _sttLanguage = string.Empty;
+    private Action<string>? _sttHandler;
+    private ISpeechToText? _secondaryStt;
+    private string _secondaryLanguage = string.Empty;
+    private Action<string>? _secondaryHandler;
+    private ITextToSpeech? _tts;
+    private volatile string _language;
+    private int _awaitingLanguage;
     private int _disposed;
 
     /// <param name="settings">Configuration de l'application.</param>
-    /// <param name="conversation">Service générant la réponse textuelle (écho ou LLM).</param>
+    /// <param name="conversation">Service générant la réponse textuelle (écho, mots-clés ou LLM).</param>
     /// <param name="engineFactory">Fabrique des moteurs de reconnaissance et de synthèse vocales.</param>
     /// <param name="logger">Journal.</param>
     /// <param name="sendAudio">Callback chargé de transmettre les tampons audio à Teams.</param>
@@ -48,64 +65,112 @@ public sealed class SpeechService : IAsyncDisposable
     {
         _settings = settings;
         _conversation = conversation;
+        _engineFactory = engineFactory;
         _logger = logger;
         _sendAudio = sendAudio;
 
-        (_stt, _tts) = engineFactory.Create();
-        _stt.UtteranceRecognized += OnUtteranceRecognized;
+        _language = LanguageSelection.Normalize(settings.BotLanguage);
+        _tts = _engineFactory.CreateTts(_language);
+
+        var primaryLanguage = _language;
+        var primaryStt = _engineFactory.CreateStt(primaryLanguage);
+        _stt = primaryStt;
+        _sttLanguage = primaryLanguage;
+        _sttHandler = text => OnUtterance(primaryLanguage, text);
+        primaryStt.UtteranceRecognized += _sttHandler;
+
+        if (settings.AskLanguageOnFirstPrompt)
+        {
+            // Écoute simultanée de l'autre langue jusqu'au choix (« français » / « English »).
+            Volatile.Write(ref _awaitingLanguage, 1);
+            var secondaryLanguage = primaryLanguage == "fr" ? "en" : "fr";
+            var secondaryStt = _engineFactory.CreateStt(secondaryLanguage);
+            _secondaryStt = secondaryStt;
+            _secondaryLanguage = secondaryLanguage;
+            _secondaryHandler = text => OnUtterance(secondaryLanguage, text);
+            secondaryStt.UtteranceRecognized += _secondaryHandler;
+        }
     }
 
     /// <summary>Démarre la reconnaissance vocale (à appeler une seule fois).</summary>
     public void Start()
     {
-        _stt.Start();
-        _logger.LogInformation("Chaîne vocale démarrée.");
+        lock (_engineLock)
+        {
+            _stt?.Start();
+            _secondaryStt?.Start();
+        }
+
+        _logger.LogInformation(
+            Volatile.Read(ref _awaitingLanguage) == 1
+                ? "Chaîne vocale démarrée (choix de la langue en attente : dites « français » ou « English »)."
+                : "Chaîne vocale démarrée (langue {Language}).",
+            Volatile.Read(ref _awaitingLanguage) == 1 ? null : _language);
     }
 
     /// <summary>
-    /// Pré-génère le message d'accueil (et préchauffe les moteurs vocaux) au démarrage du bot,
-    /// pour qu'il soit joué immédiatement au décrochage.
+    /// Pré-génère le message d'accueil (et préchauffe les moteurs vocaux des deux langues) au démarrage
+    /// du bot, pour qu'il soit joué immédiatement au décrochage.
     /// </summary>
     public static async Task PrewarmGreetingAsync(AppSettings settings, SpeechEngineFactory engineFactory, ILogger logger)
     {
-        if (settings.Mode == BotMode.Echo || string.IsNullOrWhiteSpace(settings.GreetingText))
+        if (settings.Mode == BotMode.Echo)
         {
             return;
         }
 
+        var primaryLanguage = LanguageSelection.Normalize(settings.BotLanguage);
         var key = GetGreetingCacheKey(settings);
-        if (GreetingCache.ContainsKey(key))
-        {
-            return;
-        }
 
         try
         {
-            using var collected = new MemoryStream();
-            var service = new SpeechService(settings, new EchoConversationService(), engineFactory, logger, buffers =>
+            if (!string.IsNullOrWhiteSpace(settings.GreetingText) && !GreetingCache.ContainsKey(key))
             {
-                foreach (var buffer in buffers)
+                using var collected = new MemoryStream();
+                var tts = engineFactory.CreateTts(primaryLanguage);
+                try
                 {
-                    var bytes = new byte[buffer.Length];
-                    Marshal.Copy(buffer.Data, bytes, 0, bytes.Length);
-                    collected.Write(bytes);
-                    buffer.Dispose();
+                    var resampler = new StreamingPcmResampler(tts.SampleRate, TargetSampleRate);
+                    await tts.SynthesizeAsync(settings.GreetingText!, chunk => collected.Write(resampler.Process(chunk))).ConfigureAwait(false);
                 }
-            });
+                finally
+                {
+                    tts.Dispose();
+                }
 
-            await service.SpeakAsync(settings.GreetingText!).ConfigureAwait(false);
-            await service.DisposeAsync().ConfigureAwait(false);
+                var pcm = collected.ToArray();
+                if (pcm.Length > 0)
+                {
+                    GreetingCache[key] = pcm;
+                    logger.LogInformation("Message d'accueil pré-généré ({Seconds:N1} s d'audio).", pcm.Length / 2.0 / TargetSampleRate);
+                }
+            }
 
-            var pcm = collected.ToArray();
-            if (pcm.Length > 0)
+            if (settings.AskLanguageOnFirstPrompt)
             {
-                GreetingCache[key] = pcm;
-                logger.LogInformation("Message d'accueil pré-généré ({Seconds:N1} s d'audio).", pcm.Length / 2.0 / TargetSampleRate);
+                // Préchauffe le modèle de reconnaissance et la voix de l'autre langue.
+                var otherLanguage = primaryLanguage == "fr" ? "en" : "fr";
+                using (var warmStt = engineFactory.CreateStt(otherLanguage))
+                {
+                    warmStt.Start();
+                }
+
+                var otherTts = engineFactory.CreateTts(otherLanguage);
+                try
+                {
+                    await otherTts.SynthesizeAsync("Hello.", _ => { }).ConfigureAwait(false);
+                }
+                finally
+                {
+                    otherTts.Dispose();
+                }
+
+                logger.LogInformation("Moteurs vocaux préchauffés pour les deux langues (français et English).");
             }
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Pré-génération du message d'accueil impossible ; il sera synthétisé au décrochage.");
+            logger.LogWarning(ex, "Préchauffage vocal incomplet ; la synthèse se fera à la demande.");
         }
     }
 
@@ -126,7 +191,7 @@ public sealed class SpeechService : IAsyncDisposable
     }
 
     /// <summary>
-    /// Transmet un tampon audio reçu de Teams au moteur de reconnaissance
+    /// Transmet un tampon audio reçu de Teams au(x) moteur(s) de reconnaissance
     /// (copie immédiate : le tampon est libéré par l'appelant dès le retour).
     /// </summary>
     public void PushAudio(AudioMediaBuffer buffer)
@@ -146,7 +211,15 @@ public sealed class SpeechService : IAsyncDisposable
 
             var bytes = new byte[length];
             Marshal.Copy(buffer.Data, bytes, 0, length);
-            _stt.PushAudio(bytes);
+
+            lock (_engineLock)
+            {
+                _stt?.PushAudio(bytes);
+                if (Volatile.Read(ref _awaitingLanguage) == 1)
+                {
+                    _secondaryStt?.PushAudio(bytes);
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -183,25 +256,40 @@ public sealed class SpeechService : IAsyncDisposable
 
         try
         {
-            _stt.UtteranceRecognized -= OnUtteranceRecognized;
+            ISpeechToText? stt;
+            ISpeechToText? secondary;
+            ITextToSpeech? tts;
+            Action<string>? sttHandler;
+            Action<string>? secondaryHandler;
 
-            try
+            lock (_engineLock)
             {
-                _stt.Dispose();
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Erreur mineure lors de la libération du moteur de reconnaissance.");
+                stt = _stt;
+                secondary = _secondaryStt;
+                tts = _tts;
+                sttHandler = _sttHandler;
+                secondaryHandler = _secondaryHandler;
+                _stt = null;
+                _secondaryStt = null;
+                _tts = null;
+                _sttHandler = null;
+                _secondaryHandler = null;
+                Volatile.Write(ref _awaitingLanguage, 0);
             }
 
-            try
+            if (stt != null && sttHandler != null)
             {
-                _tts.Dispose();
+                stt.UtteranceRecognized -= sttHandler;
             }
-            catch (Exception ex)
+
+            if (secondary != null && secondaryHandler != null)
             {
-                _logger.LogDebug(ex, "Erreur mineure lors de la libération du moteur de synthèse.");
+                secondary.UtteranceRecognized -= secondaryHandler;
             }
+
+            TryDispose(stt, "moteur de reconnaissance");
+            TryDispose(secondary, "moteur de reconnaissance secondaire");
+            TryDispose(tts, "moteur de synthèse");
         }
         finally
         {
@@ -211,6 +299,128 @@ public sealed class SpeechService : IAsyncDisposable
             }
         }
     }
+
+    // ---------------------------------------------------------------------
+    // Reconnaissance et choix de langue
+    // ---------------------------------------------------------------------
+
+    private void OnUtterance(string recognizerLanguage, string text)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        if (Volatile.Read(ref _awaitingLanguage) == 1)
+        {
+            _ = Task.Run(() => HandleLanguageSelectionAsync(recognizerLanguage, text));
+            return;
+        }
+
+        // Ignore les événements tardifs d'un recognizer qui n'est plus la langue active.
+        if (!string.Equals(recognizerLanguage, _language, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _logger.LogInformation("Phrase reconnue : {Text}", text);
+        _ = Task.Run(() => HandleUserUtteranceAsync(text));
+    }
+
+    private async Task HandleLanguageSelectionAsync(string recognizerLanguage, string text)
+    {
+        await _replyLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _awaitingLanguage) == 0)
+            {
+                return;
+            }
+
+            if (!LanguageSelection.TryDetect(text, out var chosenLanguage))
+            {
+                _logger.LogDebug("Choix de langue non reconnu ({Recognizer}) : {Text}", recognizerLanguage, text);
+                return;
+            }
+
+            _logger.LogInformation("Langue choisie : {Language}", chosenLanguage == "en" ? "English" : "français");
+            ActivateLanguage(chosenLanguage);
+
+            var confirmation = chosenLanguage == "en" ? EnglishConfirmation : FrenchConfirmation;
+            await SynthesizeAndSendAsync(confirmation).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Erreur lors du choix de la langue.");
+        }
+        finally
+        {
+            _replyLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Bascule l'appel sur la langue choisie : conserve le recognizer déjà chargé pour cette langue,
+    /// libère l'autre, et remplace la voix de synthèse par celle de la langue choisie.
+    /// </summary>
+    private void ActivateLanguage(string chosenLanguage)
+    {
+        ISpeechToText? sttToDispose = null;
+        ISpeechToText? secondaryToDispose = null;
+        ITextToSpeech? ttsToDispose;
+        Action<string>? oldPrimaryHandler;
+        Action<string>? oldSecondaryHandler;
+
+        lock (_engineLock)
+        {
+            oldPrimaryHandler = _sttHandler;
+            oldSecondaryHandler = _secondaryHandler;
+
+            if (chosenLanguage == _secondaryLanguage && _secondaryStt != null)
+            {
+                // Promotion du recognizer secondaire, déjà entraîné sur la langue choisie.
+                sttToDispose = _stt;
+                _stt = _secondaryStt;
+                _sttLanguage = _secondaryLanguage;
+                _sttHandler = _secondaryHandler;
+                _secondaryStt = null;
+                _secondaryLanguage = string.Empty;
+                _secondaryHandler = null;
+                oldSecondaryHandler = null; // conservé comme handler du recognizer actif
+            }
+            else
+            {
+                secondaryToDispose = _secondaryStt;
+                _secondaryStt = null;
+                _secondaryLanguage = string.Empty;
+                _secondaryHandler = null;
+            }
+
+            _language = chosenLanguage;
+            Volatile.Write(ref _awaitingLanguage, 0);
+
+            ttsToDispose = _tts;
+            _tts = _engineFactory.CreateTts(chosenLanguage);
+        }
+
+        if (sttToDispose != null && oldPrimaryHandler != null)
+        {
+            sttToDispose.UtteranceRecognized -= oldPrimaryHandler;
+        }
+
+        if (secondaryToDispose != null && oldSecondaryHandler != null)
+        {
+            secondaryToDispose.UtteranceRecognized -= oldSecondaryHandler;
+        }
+
+        TryDispose(sttToDispose, "moteur de reconnaissance de l'ancienne langue");
+        TryDispose(secondaryToDispose, "moteur de reconnaissance secondaire");
+        TryDispose(ttsToDispose, "moteur de synthèse de l'ancienne langue");
+    }
+
+    // ---------------------------------------------------------------------
+    // Réponses vocales
+    // ---------------------------------------------------------------------
 
     private async Task SpeakTextAsync(string text)
     {
@@ -232,18 +442,12 @@ public sealed class SpeechService : IAsyncDisposable
         }
     }
 
-    private void OnUtteranceRecognized(string text)
-    {
-        _logger.LogInformation("Phrase reconnue : {Text}", text);
-        _ = Task.Run(() => HandleUserUtteranceAsync(text));
-    }
-
     private async Task HandleUserUtteranceAsync(string text)
     {
         await _replyLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (Volatile.Read(ref _disposed) != 0)
+            if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _awaitingLanguage) == 1)
             {
                 return;
             }
@@ -251,7 +455,7 @@ public sealed class SpeechService : IAsyncDisposable
             string? reply;
             try
             {
-                reply = await _conversation.RespondAsync(text).ConfigureAwait(false);
+                reply = await _conversation.RespondAsync(text, _language).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -284,7 +488,8 @@ public sealed class SpeechService : IAsyncDisposable
     /// </summary>
     private async Task SynthesizeAndSendAsync(string text)
     {
-        var resampler = new StreamingPcmResampler(_tts.SampleRate, TargetSampleRate);
+        var tts = _tts ?? throw new InvalidOperationException("Aucun moteur de synthèse vocal actif.");
+        var resampler = new StreamingPcmResampler(tts.SampleRate, TargetSampleRate);
         var pending = new List<byte>(AudioBufferFactory.FrameBytes);
         var batch = new List<AudioMediaBuffer>();
         var nextTick = DateTime.UtcNow.Ticks;
@@ -311,7 +516,7 @@ public sealed class SpeechService : IAsyncDisposable
             }
         }
 
-        await _tts.SynthesizeAsync(text, chunk => Deliver(resampler.Process(chunk))).ConfigureAwait(false);
+        await tts.SynthesizeAsync(text, chunk => Deliver(resampler.Process(chunk))).ConfigureAwait(false);
 
         // Dernière trame incomplète : complétée par des zéros pour ne pas tronquer la fin de phrase.
         if (pending.Count > 0)
@@ -375,6 +580,23 @@ public sealed class SpeechService : IAsyncDisposable
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Impossible d'archiver l'audio envoyé.");
+        }
+    }
+
+    private void TryDispose(IDisposable? disposable, string description)
+    {
+        if (disposable == null)
+        {
+            return;
+        }
+
+        try
+        {
+            disposable.Dispose();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Erreur mineure lors de la libération du {Description}.", description);
         }
     }
 }
