@@ -42,8 +42,16 @@ $existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($existing -and $existing.Status -ne 'Stopped') {
     Write-Host "Arrêt du service $ServiceName en cours..."
     Stop-Service -Name $ServiceName -Force
-    Start-Sleep -Seconds 2
 }
+
+# Attend la sortie complète du processus (la plateforme média native peut mettre du temps à se libérer)
+# puis force le nettoyage d'un éventuel processus résiduel ou de Piper avant de republier/démarrer.
+$deadline = (Get-Date).AddSeconds(120)
+while ((Get-Process -Name 'TeamsVoiceBot' -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
+    Start-Sleep -Seconds 1
+}
+Get-Process -Name 'TeamsVoiceBot', 'piper' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 1
 
 if (-not $SkipPublish) {
     Write-Host "Publication de TeamsVoiceBot ($Configuration) vers $InstallDir ..."

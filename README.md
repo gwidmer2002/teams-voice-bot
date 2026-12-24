@@ -97,6 +97,7 @@ tests/TeamsVoiceBot.Tests/       Tests xUnit (JoinInfo, AppSettings, LLM, buffer
 scripts/
   install-service.ps1            Publication + création du service Windows
   uninstall-service.ps1          Suppression du service Windows
+  sync-env-to-machine.ps1        Recopie .env -> variables machine AppSettings__* (+ redémarrage du service)
   ngrok.example.yml              Exemple de tunnels ngrok pour le développement local
 ```
 
@@ -347,7 +348,15 @@ dotnet run --project src\TeamsVoiceBot
 Le script publie en Release dans `C:\Program Files\TeamsVoiceBot`, crée le service `TeamsVoiceBot`
 (démarrage automatique, relance en cas d'arrêt anormal) puis le démarre. Sans `-StartService`, il faut
 d'abord configurer les variables machine/`appsettings.json`, puis `Start-Service TeamsVoiceBot`.
-Journaux : **Observateur d'événements → Journaux Windows → Application**, source `TeamsVoiceBot`.
+Journaux : **Observateur d'événements → Journaux Windows → Application**, source `TeamsVoiceBot`, et surtout le **journal fichier quotidien** `C:\ProgramData\TeamsVoiceBot\logs\bot-AAAAMMJJ.log` (ou `AppSettings__LogDirectory`).
+
+> **Service Windows et configuration** : contrairement au mode console/développement, le service ne lit pas le fichier `.env` ; il utilise les variables d'environnement **machine** `AppSettings__*` (ou `appsettings.json` du dossier d'installation). Après chaque modification du `.env`, synchronisez-les et redémarrez le service :
+>
+> ```powershell
+> .\scripts\sync-env-to-machine.ps1 -RestartService
+> ```
+>
+> Au démarrage, le service répond à `/health` en quelques secondes, puis préchauffe les moteurs vocaux en arrière-plan (chargement du modèle Vosk et pré-génération du message d'accueil : **environ 2 à 3 minutes** avec le grand modèle Vosk sur ce serveur) avant que la voix ne soit pleinement disponible.
 
 Publication manuelle équivalente :
 

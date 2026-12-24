@@ -92,11 +92,15 @@ builder.Services.AddSingleton<SpeechEngineFactory>();
 builder.Services.AddSingleton<IBotService, BotService>();
 builder.Services.AddScoped<ApiKeyAuthFilter>();
 
-// Fournisseurs de journaux maîtrisés : console (console/dev) et journal des événements Windows (service uniquement).
+// Fournisseurs de journaux maîtrisés : console (console/dev), fichier quotidien et journal des événements Windows (service).
 builder.Logging.ClearProviders();
 builder.Logging.AddConsole();
 builder.Logging.AddDebug();
 builder.Logging.SetMinimumLevel(LogLevel.Information);
+var logDirectory = string.IsNullOrWhiteSpace(appSettings.LogDirectory)
+    ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "TeamsVoiceBot", "logs")
+    : appSettings.LogDirectory!;
+builder.Logging.AddProvider(new FileLoggerProvider(logDirectory));
 if (OperatingSystem.IsWindows() && WindowsServiceHelpers.IsWindowsService())
 {
     builder.Logging.AddEventLog(new EventLogSettings
@@ -117,6 +121,21 @@ if (app.Environment.IsDevelopment())
 app.MapControllers();
 
 var bot = app.Services.GetRequiredService<IBotService>();
+
+// Arrêt propre : termine les appels en cours PENDANT l'arrêt de l'hôte, avant que le conteneur
+// d'injection ne libère le client Graph Communications (sinon TerminateAsync lève ObjectDisposedException).
+app.Lifetime.ApplicationStopping.Register(() =>
+{
+    try
+    {
+        bot.Shutdown().GetAwaiter().GetResult();
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Erreur lors de l'arrêt du bot : {ex.Message}");
+    }
+});
+
 try
 {
     bot.Initialize();
@@ -124,7 +143,7 @@ try
 }
 finally
 {
-    // Termine les appels en cours et libère le client Graph Communications.
+    // Filet de sécurité (idempotent) et arrêt du processus Piper partagé.
     await bot.Shutdown();
     PiperTextToSpeech.ShutdownShared();
 }

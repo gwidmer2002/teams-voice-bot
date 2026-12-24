@@ -125,6 +125,11 @@ public sealed class AppSettings
     /// </summary>
     public bool StreamTtsAudio { get; set; }
 
+    /// <summary>
+    /// Dossier du journal fichier quotidien. Vide = %ProgramData%\TeamsVoiceBot\logs.
+    /// </summary>
+    public string? LogDirectory { get; set; }
+
     /// <summary>Chemin de piper.exe (synthèse vocale locale).</summary>
     public string? PiperExePath { get; set; }
 
