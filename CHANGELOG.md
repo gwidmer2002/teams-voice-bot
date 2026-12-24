@@ -3,6 +3,12 @@
 Toutes les versions notables de TeamsVoiceBot sont documentées ici.
 Format : [SemVer](https://semver.org/lang/fr/) (`MAJOR.MINEUR.CORRECTIF`). Voir la section « Gestion des versions » du README.
 
+## [1.1.1] - 2026-12-24
+
+### Corrigé
+
+- Préchargement du modèle de reconnaissance de la langue principale au démarrage (le grand modèle Vosk français n'était plus préchauffé depuis l'ajout de la sélection de langue, ce qui aurait imposé une attente de 1 à 2 minutes au premier appel).
+
 ## [1.1.0] - 2026-12-24
 
 ### Ajouté

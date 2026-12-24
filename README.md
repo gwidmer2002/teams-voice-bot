@@ -19,7 +19,7 @@ temps réel, puis :
 
 Un message d'accueil (`GreetingText`) peut être prononcé dès que le canal audio est actif (modes `SpeechEcho` et `Assistant`).
 
-**Version actuelle : `1.0.0`** — voir [CHANGELOG.md](CHANGELOG.md). La version est exposée par `GET /health` (champ `version`), journalisée au démarrage, et correspond au tag GitHub `v1.0.0` et à sa release.
+**Version actuelle : `1.1.1`** — voir [CHANGELOG.md](CHANGELOG.md). La version est exposée par `GET /health` (champ `version`), journalisée au démarrage, et correspond au tag GitHub `v1.1.1` et à sa release.
 
 ---
 
@@ -471,8 +471,8 @@ TeamsVoiceBot suit le versionnage sémantique **SemVer** `MAJOR.MINEUR.CORRECTIF
 La version est définie à un seul endroit : `src/TeamsVoiceBot/TeamsVoiceBot.csproj`
 (`Version`, `AssemblyVersion`, `FileVersion`, `InformationalVersion`). Elle est ensuite visible dans :
 
-- `GET /health` → champ `"version": "1.0.0"` ;
-- les journaux au démarrage (`TeamsVoiceBot version 1.0.0 démarrage...` et `Initialisation du bot v1.0.0`) ;
+- `GET /health` → champ `"version": "1.1.1"` ;
+- les journaux au démarrage (`TeamsVoiceBot version 1.1.1 démarrage...` et `Initialisation du bot v1.1.1`) ;
 - les tags GitHub `vX.Y.Z` et les releases associées ;
 - `CHANGELOG.md`.
 

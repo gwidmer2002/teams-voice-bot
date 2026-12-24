@@ -146,6 +146,13 @@ public sealed class SpeechService : IAsyncDisposable
                 }
             }
 
+            // Préchauffe le modèle de reconnaissance de la langue principale
+            // (le grand modèle Vosk français met plus d'une minute à se charger sur ce serveur).
+            using (var warmPrimaryStt = engineFactory.CreateStt(primaryLanguage))
+            {
+                warmPrimaryStt.Start();
+            }
+
             if (settings.AskLanguageOnFirstPrompt)
             {
                 // Préchauffe le modèle de reconnaissance et la voix de l'autre langue.

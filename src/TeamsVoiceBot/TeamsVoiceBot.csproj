@@ -10,10 +10,10 @@
     <RootNamespace>TeamsVoiceBot</RootNamespace>
     <UserSecretsId>dotnet-TeamsVoiceBot-7f3d1c2a-9b64-4c1e-8f0a-2d5e6b7c8a91</UserSecretsId>
     <!-- Version SemVer : à mettre à jour avec scripts\release.ps1 (et CHANGELOG.md) -->
-    <Version>1.1.0</Version>
-    <AssemblyVersion>1.1.0.0</AssemblyVersion>
-    <FileVersion>1.1.0.0</FileVersion>
-    <InformationalVersion>1.1.0</InformationalVersion>
+    <Version>1.1.1</Version>
+    <AssemblyVersion>1.1.1.0</AssemblyVersion>
+    <FileVersion>1.1.1.0</FileVersion>
+    <InformationalVersion>1.1.1</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
